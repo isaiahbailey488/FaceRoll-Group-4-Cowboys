@@ -26,10 +26,12 @@ function harness(id = 'COURSE') {
     for (const [key, data] of pending) { rows.set(key, { ...(rows.get(key) || {}), ...structuredClone(data) }); writes.push(key); }
     return result;
   } };
-  const firebase = { apps: [{}], app() {}, firestore: () => db, auth: () => ({ currentUser: { uid: 'teacher' } }) };
+  const auth = { currentUser: { uid: 'teacher' } };
+  const firebase = { apps: [{}], app() {}, firestore: () => db, auth: () => auth };
+  firebase.firestore.FieldValue = { serverTimestamp: () => ({ seconds: 123, nanoseconds: 0 }) };
   const window = { firebase, location: { hostname: 'dashboard.test' }, setTimeout, clearTimeout };
   vm.runInNewContext(source, { window });
-  return { api: window.FaceRollFirebase, rows, writes };
+  return { api: window.FaceRollFirebase, rows, writes, auth };
 }
 
 test('saving a zone freezes legacy running sessions, increments revision and preserves other course fields', async () => {
@@ -76,4 +78,56 @@ test('zone transactions reject changed ownership, missing courses and duplicate 
   await h.api.createSessionWithLocation('COURSE', 'one', { courseId: 'COURSE' });
   await assert.rejects(h.api.createSessionWithLocation('COURSE', 'one', { courseId: 'COURSE' }));
   await assert.rejects(h.api.createSessionWithLocation('missing', 'two', { courseId: 'COURSE' }));
+});
+
+function manualHarness() {
+  const h = harness();
+  h.rows.set('users/teacher', { role: 'instructor' });
+  h.rows.set('users/student', { role: 'student', optOutFlag: true, faceEnrolled: false });
+  h.rows.set('sessions/live', { courseId: 'COURSE', status: 'active' });
+  h.rows.set('enrollments/6_COURSE_student', { uid: 'student', courseId: 'COURSE', status: 'active' });
+  return h;
+}
+
+test('manual attendance includes opted-out students and stores only attributed attendance metadata', async () => {
+  const h = manualHarness();
+  assert.equal(await h.api.markManualAttendance('live', 'COURSE', 'student', 'late', ' Phone unavailable '), true);
+  const row = h.rows.get('attendance/live_student');
+  assert.equal(row.source, 'instructor_manual'); assert.equal(row.method, 'Instructor manual');
+  assert.equal(row.status, 'late'); assert.equal(row.recordedBy, 'teacher');
+  assert.equal(row.manualReason, 'Phone unavailable'); assert.equal(row.locationStatus, 'not_checked');
+  assert.deepEqual(row.time, row.createdAt); assert.deepEqual(row.time, { seconds: 123, nanoseconds: 0 });
+  assert.equal(h.writes.length, 1);
+  for (const field of ['image', 'location', 'latitude', 'longitude', 'embedding']) assert.ok(!(field in row));
+});
+
+test('manual creation never overwrites phone, camera, default or instructor records', async () => {
+  for (const source of ['phone_face_verification', 'phone_location_verification', 'classroom_camera', 'session_default', 'instructor_manual', 'instructor_override']) {
+    const h = manualHarness(), original = { source, status: 'present', time: 'original' };
+    h.rows.set('attendance/live_student', original);
+    assert.equal(await h.api.markManualAttendance('live', 'COURSE', 'student', 'late', ''), false);
+    assert.equal(h.rows.get('attendance/live_student'), original); assert.equal(h.writes.length, 0);
+  }
+});
+
+test('manual creation rechecks ownership, active session, membership, student role and authentication', async () => {
+  for (const invalidate of [
+    h => h.rows.set('users/teacher', { role: 'student' }),
+    h => h.rows.get('courses/COURSE').instructorId = 'other',
+    h => h.rows.get('sessions/live').status = 'closing',
+    h => h.rows.get('sessions/live').endTime = 'ended',
+    h => h.rows.get('sessions/live').courseId = 'other',
+    h => h.rows.get('enrollments/6_COURSE_student').status = 'removed',
+    h => h.rows.get('enrollments/6_COURSE_student').uid = 'other',
+    h => h.rows.get('users/student').role = 'instructor',
+    h => h.auth.currentUser = null,
+  ]) {
+    const h = manualHarness(); invalidate(h);
+    await assert.rejects(h.api.markManualAttendance('live', 'COURSE', 'student', 'present', ''));
+    assert.equal(h.writes.length, 0);
+  }
+  for (const [uid, status, reason] of [['student', 'absent', ''], ['student', 'present', 'x'.repeat(241)], ['bad/id', 'present', '']]) {
+    const h = manualHarness(); await assert.rejects(h.api.markManualAttendance('live', 'COURSE', uid, status, reason));
+    assert.equal(h.writes.length, 0);
+  }
 });

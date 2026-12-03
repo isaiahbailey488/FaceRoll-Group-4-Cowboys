@@ -1,15 +1,27 @@
 # FaceRoll Team Contributions
 
 ## Isaiah Bailey:
-- Developed Instructor Dashboard 
-- Co-Developed Facial Recognition Capture
+- Developed and improved the instructor dashboard, including styling and interface updates
+- Co-Developed Facial Recognition Capture w/ Gabriel Oniyitan
 - Designed Database Structure 
 - Updated Documentation
 - Revised SRS & Project plan
-- Combined the entire recogntion system on FaceNet512
+- Unified mobile and classroom facial recognition around the shared FaceNet512 core
 - Made sure raw enrollment photographs are not permanently stored
-- Add sequrity measures to mobile app requests
-- removed duplicated recogntion model from instructor side
+- Added security measures to mobile app requests, including Firebase ID-token verification
+- Configured HTTPS/TLS connections and certificate trust for communication between phones and the recognition server, with HTTPS-only endpoint validation
+- Removed duplicated recogntion model from instructor side
+- Implemented QR-code course invitations and mobile course joining
+- Implemented facial-recognition opt-out and related consent and enrollment-deletion workflows
+- Improved Firebase loading performance, caching, live updates, and connection recovery
+- Added mobile geolocation for attendance check-in with help from Cade Powell
+- Added access-control policies for user roles and instructor course ownership
+- Added attendance policies for check-in windows and attendance status
+- Implemented AES-256-GCM encryption for locally stored facial embeddings and enrollment records
+- Added authentication guards and login redirects for unauthorized or expired sessions on the mobile app and instructor dashboard
+- Added automated tests for facial recognition, course enrollment, dashboard features, and mobile attendance
+- Implemented attendance report exporting
+- Improved live-session recovery and lifecycle handling
 
 
 ## Austin Woodruff

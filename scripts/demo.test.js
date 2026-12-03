@@ -20,6 +20,7 @@ const {
   detectLanAddress,
   isPrivateLanAddress,
   parseEnvironmentFile,
+  loadDemoConfiguration,
   resolveCommand,
   waitForEmulators,
 } = require('./demo.js');
@@ -106,6 +107,32 @@ test('Tailscale uses detected addresses and rejects disconnected clients or exis
     stdout: JSON.stringify(args[0] === 'status' ? tailStatus : { TCP: { 443: {} } }) })), /not be overwritten/);
 });
 
+test('Expo can parse the QR-code setting for both demo network modes', async (t) => {
+  const readExpoSetting = `
+    const path = require('node:path');
+    const { createRequire } = require('node:module');
+    const expoRequire = createRequire(require.resolve('expo/package.json'));
+    const cliRoot = path.dirname(expoRequire.resolve('@expo/cli/package.json'));
+    const { env } = require(path.join(cliRoot, 'build/src/utils/env.js'));
+    console.log(env.EXPO_NO_QR_CODE);
+  `;
+  for (const networkMode of ['local', 'tailscale']) {
+    await t.test(networkMode, () => {
+      const environment = createDemoEnvironment({
+        networkMode,
+        lanAddress: '100.100.1.2',
+        ...(networkMode === 'tailscale' ? { recognitionUrl: 'https://demo.tail123.ts.net' } : {}),
+      });
+      const result = spawnSync(process.execPath, ['-e', readExpoSetting], {
+        cwd: path.resolve(__dirname, '..'), env: environment,
+        encoding: 'utf8', windowsHide: true, timeout: 10000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), networkMode === 'tailscale' ? 'false' : 'true');
+    });
+  }
+});
+
 test('waits for Hosting to register and reports its reassigned port', async function () {
   let requests = 0;
   const ready = { hosting: { port: 5002 }, auth: { port: 9099 }, firestore: { port: 8080 }, ui: { port: 4001 } };
@@ -150,6 +177,8 @@ test('parses the optional demo environment file', function () {
     A: 'one',
     B: 'two words',
   });
+  assert.equal(loadDemoConfiguration({ FACEROLL_LOCATION_DIAGNOSTICS: '1' }).locationDiagnostics, true);
+  assert.equal(loadDemoConfiguration({ FACEROLL_LOCATION_DIAGNOSTICS: '0' }).locationDiagnostics, false);
 });
 
 test('embedding key generation is stable, private, and validates existing keys', function () {
@@ -208,6 +237,10 @@ test('demo environment removes cloud credentials and forces every client local',
     assert.equal(lanExpoUrl('192.168.1.223'), 'exps://192.168.1.223:8081');
     assert.equal(environment.FACEROLL_EMBEDDING_KEY_FILE, '/keys/embedding-storage.key');
     assert.equal(environment.FACEROLL_REQUEST_LOGGING, '0');
+    assert.equal(environment.FACEROLL_LOCATION_DIAGNOSTICS, '0');
+    assert.equal(createDemoEnvironment({
+      lanAddress: '192.168.1.223', locationDiagnostics: true,
+    }).FACEROLL_LOCATION_DIAGNOSTICS, '1');
     assert.equal(environment.FIREBASE_CLI_DISABLE_UPDATE_CHECK, '1');
     assert.equal(environment.NO_UPDATE_NOTIFIER, '1');
     assert.equal(createDemoEnvironment({

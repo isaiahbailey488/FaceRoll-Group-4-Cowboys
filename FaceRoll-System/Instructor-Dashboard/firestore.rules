@@ -82,6 +82,21 @@ service cloud.firestore {
         && hasNoBiometricPayload();
     }
 
+    function isValidInstructorManual(recordId) {
+      let row = request.resource.data;
+      let session = get(/databases/$(database)/documents/sessions/$(row.sessionId)).data;
+      let member = get(/databases/$(database)/documents/enrollments/$(row.membershipId)).data;
+      let student = get(/databases/$(database)/documents/users/$(row.uid)).data;
+      return row.source == 'instructor_manual' && row.method == 'Instructor manual'
+        && managesCourse(row.courseId) && recordId == row.sessionId + '_' + row.uid
+        && row.status in ['present', 'late'] && row.locationStatus == 'not_checked'
+        && session.courseId == row.courseId && session.status == 'active' && session.get('endTime', null) == null
+        && member.uid == row.uid && member.courseId == row.courseId && member.status == 'active'
+        && student.get('role', student.get('userType', '')) == 'student'
+        && row.recordedBy == request.auth.uid && row.time == request.time && row.createdAt == request.time
+        && row.manualReason is string && row.manualReason.size() <= 240;
+    }
+
     function priorZoneRevision() {
       let previous = resource == null ? null : resource.data.get('location', null);
       return previous is map ? previous.get('revision', 0) : 0;
@@ -248,7 +263,9 @@ service cloud.firestore {
     }
 
     match /courses/{courseId} {
-      allow read: if isSignedIn() && (!isInstructorOrAdmin() || isAdmin() || resource.data.instructorId == request.auth.uid);
+      // Creation transactions must be able to check an unused course ID.
+      allow get: if isSignedIn() && (resource == null || !isInstructorOrAdmin() || isAdmin() || resource.data.instructorId == request.auth.uid);
+      allow list: if isSignedIn() && (!isInstructorOrAdmin() || isAdmin() || resource.data.instructorId == request.auth.uid);
       allow create: if isInstructorOrAdmin()
         && request.resource.data.instructorId == request.auth.uid
         && hasValidCourseLocation()
@@ -300,7 +317,8 @@ service cloud.firestore {
         'id', 'uid', 'userId', 'sessionId', 'courseId', 'membershipId', 'status', 'method',
         'source', 'time', 'createdAt', 'studentName', 'displayName',
         'matchedUser', 'recognitionIdentity', 'recognitionLabel',
-        'recognitionConfidence', 'recognitionDistance', 'locationStatus', 'attendanceEvidenceId'
+        'recognitionConfidence', 'recognitionDistance', 'locationStatus', 'attendanceEvidenceId',
+        'recordedBy', 'manualReason'
       ]) && (!request.resource.data.keys().hasAny(['locationStatus'])
         || request.resource.data.locationStatus in ['in_zone', 'outside_zone', 'not_required', 'not_checked'])
         && (!request.resource.data.keys().hasAny(['id']) || request.resource.data.id is string)
@@ -321,7 +339,9 @@ service cloud.firestore {
         && (!request.resource.data.keys().hasAny(['createdAt']) || request.resource.data.createdAt is string || request.resource.data.createdAt is timestamp)
         && (!request.resource.data.keys().hasAny(['matchedUser']) || request.resource.data.matchedUser is bool)
         && (!request.resource.data.keys().hasAny(['recognitionConfidence']) || request.resource.data.recognitionConfidence is number)
-        && (!request.resource.data.keys().hasAny(['recognitionDistance']) || request.resource.data.recognitionDistance is number);
+        && (!request.resource.data.keys().hasAny(['recognitionDistance']) || request.resource.data.recognitionDistance is number)
+        && (!request.resource.data.keys().hasAny(['recordedBy']) || request.resource.data.recordedBy is string)
+        && (!request.resource.data.keys().hasAny(['manualReason']) || (request.resource.data.manualReason is string && request.resource.data.manualReason.size() <= 240));
     }
 
     match /attendance/{recordId} {
@@ -332,14 +352,17 @@ service cloud.firestore {
       // Students cannot create attendance directly, regardless of source or
       // claimed location status. Only the backend can finalize phone check-ins.
       allow create: if managesCourse(request.resource.data.courseId)
-        && hasPrivateAttendanceShape() && (isValidInstructorOverride(recordId)
+        && hasPrivateAttendanceShape() && (request.resource.data.get('source', '') == 'instructor_manual'
+          ? isValidInstructorManual(recordId) : (isValidInstructorOverride(recordId)
         || (isValidAttendanceRecord(recordId)
           && (!(request.resource.data.get('source', '') in ['phone_face_verification', 'classroom_camera'])
-            || permitsFacialAttendance(request.resource.data.uid))));
+            || permitsFacialAttendance(request.resource.data.uid)))));
       allow update: if managesCourse(resource.data.courseId) && hasNoBiometricPayload()
         && hasPrivateAttendanceShape() && request.resource.data.courseId == resource.data.courseId
         && request.resource.data.sessionId == resource.data.sessionId
         && request.resource.data.uid == resource.data.uid
+        && (resource.data.get('source', '') != 'instructor_manual'
+          || request.resource.data.get('source', '') in ['instructor_manual', 'instructor_override'])
         && request.resource.data.status in ['present', 'late', 'absent'];
       allow delete: if managesCourse(resource.data.courseId);
     }

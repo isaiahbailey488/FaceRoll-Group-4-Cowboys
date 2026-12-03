@@ -4,7 +4,11 @@
 const MAX_SAMPLE_AGE_MS = 15000; // Leave headroom under the server's 30s limit.
 const MAX_FUTURE_MS = 5000;
 const LOCATION_TIMEOUT_MS = 25000;
-const LOCATION_SETTLE_MS = 3000;
+// Give native positioning time to improve before selecting the best fresh fix.
+const LOCATION_SETTLE_MS = 10000;
+// The dashboard's maximum 15 m setting uses a 50 m operational boundary.
+// Keep this mapping aligned with attendance.location_status on the server.
+const MAX_SETTING_RADIUS_METERS = 50;
 const LOCATION_DISCLOSURE = 'Your location is used only for classroom check-in. Samples are temporary, are not saved in your attendance history, and are cleared when you leave this screen. FaceRoll does not track your location in the background.';
 
 const FEEDBACK = {
@@ -57,6 +61,7 @@ function courseLocationRequirement(course) {
 }
 
 function sampleFromPosition(value, radiusMeters, now = Date.now()) {
+  const effectiveRadiusMeters = radiusMeters === 15 ? MAX_SETTING_RADIUS_METERS : radiusMeters;
   const coords = value?.coords;
   if (!coords || !Number.isFinite(coords.latitude) || coords.latitude < -90 || coords.latitude > 90 ||
       !Number.isFinite(coords.longitude) || coords.longitude < -180 || coords.longitude > 180 ||
@@ -68,7 +73,7 @@ function sampleFromPosition(value, radiusMeters, now = Date.now()) {
   const capturedAtMs = Math.trunc(value.timestamp);
   if (now - capturedAtMs > MAX_SAMPLE_AGE_MS) throw new LocationCaptureError('location_stale');
   if (capturedAtMs - now > MAX_FUTURE_MS) throw new LocationCaptureError('location_future');
-  if (!Number.isFinite(coords.accuracy) || coords.accuracy < 0 || coords.accuracy > radiusMeters) {
+  if (!Number.isFinite(coords.accuracy) || coords.accuracy < 0 || coords.accuracy > effectiveRadiusMeters) {
     throw new LocationCaptureError('location_inaccurate');
   }
   // Drop altitude, heading, speed and every other native field.

@@ -1231,6 +1231,53 @@
     return created;
   }
 
+  async function markManualAttendance(sessionId, courseId, studentUid, status, reason) {
+    const fail = function (message) { const error = new Error(message); error.code = 'manual_attendance'; throw error; };
+    if (![sessionId, courseId, studentUid].every(value => typeof value === 'string' && value && !value.includes('/')) ||
+        !['present', 'late'].includes(status) || typeof reason !== 'string' || reason.trim().length > 240) {
+      fail('Select an enrolled student and Present or Late. Keep the reason under 240 characters.');
+    }
+    const firebase = await waitForFirebaseServices();
+    const user = firebase.auth().currentUser;
+    if (!user) fail('Sign in before marking attendance.');
+    const db = firebase.firestore();
+    const membershipId = courseId.length + '_' + courseId + '_' + studentUid;
+    const attendanceId = sessionId + '_' + studentUid;
+    const attendanceRef = db.collection('attendance').doc(attendanceId);
+    const created = await db.runTransaction(async transaction => {
+      const snapshots = await Promise.all([
+        transaction.get(db.collection('users').doc(user.uid)),
+        transaction.get(db.collection('courses').doc(courseId)),
+        transaction.get(db.collection('sessions').doc(sessionId)),
+        transaction.get(db.collection('enrollments').doc(membershipId)),
+        transaction.get(db.collection('users').doc(studentUid)),
+        transaction.get(attendanceRef),
+      ]);
+      const [actor, course, session, membership, student] = snapshots.slice(0, 5).map(snapshot => snapshot.exists ? snapshot.data() : null);
+      if (firebase.auth().currentUser?.uid !== user.uid || !actor ||
+          !['instructor', 'admin', 'administrator'].includes(actor.role) || !course || course.instructorId !== user.uid) {
+        fail('Only the instructor who owns this course can mark its live attendance.');
+      }
+      if (!session || session.courseId !== courseId || session.status !== 'active' || session.endTime != null) {
+        fail('This session is no longer active. Use the student profile to correct completed attendance.');
+      }
+      if (!membership || membership.uid !== studentUid || membership.courseId !== courseId || membership.status !== 'active' ||
+          !student || (student.role || student.userType) !== 'student') {
+        fail('This student is no longer actively enrolled in this course. Reopen the student list.');
+      }
+      if (snapshots[5].exists) return false;
+      const timestamp = firebase.firestore.FieldValue.serverTimestamp();
+      transaction.set(attendanceRef, {
+        id: attendanceId, uid: studentUid, userId: studentUid, sessionId, courseId, membershipId, status,
+        source: 'instructor_manual', method: 'Instructor manual', locationStatus: 'not_checked',
+        recordedBy: user.uid, manualReason: reason.trim(), time: timestamp, createdAt: timestamp,
+      });
+      return true;
+    });
+    if (created) invalidateInstructorDataCache('attendance', attendanceId);
+    return created;
+  }
+
   async function createDocumentIfAbsent(collectionName, documentId, data) {
     const db = await waitForFirebase();
     const documentRef = db.collection(collectionName).doc(documentId);
@@ -1358,6 +1405,7 @@
     writeDocument,
     saveCourseLocation,
     createSessionWithLocation,
+    markManualAttendance,
     createDocumentIfAbsent,
     deleteDocument,
     signInWithEmail,

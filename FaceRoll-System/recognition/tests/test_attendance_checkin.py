@@ -102,16 +102,32 @@ class AttendancePolicyTests(unittest.TestCase):
     def test_location_freshness_future_mock_and_accuracy_boundaries(self):
         self.assertEqual(location_status(course(), position(capturedAtMs=NOW - 30000), NOW), 'in_zone')
         self.assertEqual(location_status(course(), position(capturedAtMs=NOW + 5000), NOW), 'in_zone')
-        self.assertEqual(location_status(course(), position(accuracyMeters=15), NOW), 'in_zone')
+        self.assertEqual(location_status(course(), position(accuracyMeters=50), NOW), 'in_zone')
         for code, sample in (
             ('location_required', None), ('location_stale', position(capturedAtMs=NOW - 30001)),
             ('location_future', position(capturedAtMs=NOW + 5001)), ('location_mocked', position(mocked=True)),
-            ('location_inaccurate', position(accuracyMeters=15.001)),
+            ('location_inaccurate', position(accuracyMeters=50.001)),
             ('location_outside_zone', position(latitude=33.001)),
             # Centre is inside; the uncertainty circle extends outside the zone.
-            ('location_uncertain', position(latitude=33.0001, accuracyMeters=5)),
+            ('location_uncertain', position(latitude=33.00042, accuracyMeters=5)),
         ):
             self.assert_code(code, lambda: location_status(course(), sample, NOW))
+
+    def test_displayed_15_meter_setting_enforces_50_meters_and_preserves_smaller_settings(self):
+        row = course()
+        self.assertEqual(location_status(row, position(latitude=33.0003), NOW), 'in_zone')
+        with patch('faceroll_recognition.attendance.distance_meters', return_value=47):
+            self.assertEqual(location_status(row, position(accuracyMeters=3), NOW), 'in_zone')
+            self.assert_code('location_uncertain', lambda: location_status(row, position(accuracyMeters=3.001), NOW))
+        with patch('faceroll_recognition.attendance.distance_meters', return_value=50):
+            self.assertEqual(location_status(row, position(accuracyMeters=0), NOW), 'in_zone')
+        with patch('faceroll_recognition.attendance.distance_meters', return_value=50.001):
+            self.assert_code('location_outside_zone', lambda: location_status(row, position(accuracyMeters=0), NOW))
+        self.assertEqual(row['location']['radiusMeters'], 15)
+        for radius in range(1, 15):
+            row['location']['radiusMeters'] = radius
+            self.assertEqual(location_status(row, position(accuracyMeters=radius), NOW), 'in_zone')
+            self.assert_code('location_inaccurate', lambda: location_status(row, position(accuracyMeters=radius + 0.001), NOW))
 
     def test_disabled_or_absent_location_and_invalid_enabled_configuration(self):
         self.assert_code('location_policy_invalid', lambda: location_status(course(location=None), None, NOW))
@@ -334,7 +350,7 @@ class CheckInApiTests(unittest.TestCase):
 
     def test_bad_location_is_rejected_after_face_inference(self):
         for sample, code in ((None, 'location_required'), (position(mocked=True), 'location_mocked'),
-                             (position(latitude=0), 'location_outside_zone'), (position(accuracyMeters=30), 'location_inaccurate'),
+                             (position(latitude=0), 'location_outside_zone'), (position(accuracyMeters=60), 'location_inaccurate'),
                              (position(capturedAtMs=NOW - 30001), 'location_stale')):
             self.assert_rejected(code, self.body(location=sample), 403)
         self.assertEqual(self.embedding_calls, 5)
@@ -390,12 +406,12 @@ class CheckInApiTests(unittest.TestCase):
 
     def test_location_failures_never_expose_boundary_or_position_measurements(self):
         cases = (
-            (position(latitude=33.0001, accuracyMeters=5), 'location_uncertain',
-             dict(distanceMeters=12, accuracyMeters=5, radiusMeters=15)),
+            (position(latitude=33.00042, accuracyMeters=5), 'location_uncertain',
+             dict(distanceMeters=47, accuracyMeters=5, radiusMeters=50)),
             (position(latitude=33.001), 'location_outside_zone',
-             dict(distanceMeters=112, accuracyMeters=3, radiusMeters=15)),
-            (position(accuracyMeters=16), 'location_inaccurate',
-             dict(distanceMeters=0, accuracyMeters=16, radiusMeters=15)),
+             dict(distanceMeters=112, accuracyMeters=3, radiusMeters=50)),
+            (position(accuracyMeters=51), 'location_inaccurate',
+             dict(distanceMeters=0, accuracyMeters=51, radiusMeters=50)),
         )
         for opted_out in (False, True):
             self.db.data['users', UID]['optOutFlag'] = opted_out
@@ -413,6 +429,57 @@ class CheckInApiTests(unittest.TestCase):
         for image, code in (('different', 'face_not_recognized'), ('no-face', 'no_face_detected'),
                             ('multiple-faces', 'multiple_faces_detected'), ('bad-image', 'invalid_face_image')):
             self.assert_rejected(code, self.body(image=base64.b64encode(image.encode()).decode()))
+
+    def test_local_location_diagnostics_explain_rejection_without_exposing_or_saving_position(self):
+        environment = dict(FACEROLL_LOCATION_DIAGNOSTICS='1', FACEROLL_DEMO_MODE='1',
+            FACEROLL_FIREBASE_MODE='emulator', FIRESTORE_EMULATOR_HOST='127.0.0.1:8080',
+            FIREBASE_AUTH_EMULATOR_HOST='127.0.0.1:9099')
+
+        def diagnostic_app(values):
+            with patch.dict('os.environ', values, clear=True):
+                return create_mobile_app(enrollment_store=self.store, privacy_service=self.privacy,
+                    token_verifier=self.verifier, image_decoder=lambda value: base64.b64decode(value).decode(),
+                    embedding_generator=lambda value: vector(),
+                    attendance_boundary=lambda: (self.db, self.db.transact), checkin_clock=lambda: self.current_time)
+
+        row = self.db.data['sessions', SESSION]
+        row.update(zonePolicyVersion=1, classroomZone=course()['location'])
+        app = diagnostic_app(environment)
+        before = copy.deepcopy(self.db.data)
+        for opted_out in (False, True):
+            self.db.data['users', UID]['optOutFlag'] = opted_out
+            for sample, reason in ((position(latitude=33.00042, accuracyMeters=5), 'location_uncertain'),
+                                   (position(latitude=33.001), 'location_outside_zone'),
+                                   (position(accuracyMeters=51), 'location_inaccurate')):
+                with self.assertLogs(app.logger, level='INFO') as captured:
+                    response = self.post(self.body(location=sample, image=None if opted_out else self.body()['image']), client=app.test_client())
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(set(response.get_json()), {'success', 'error', 'message'})
+                self.assertEqual(response.get_json()['error'], 'location_unverified')
+                message = ' '.join(captured.output)
+                self.assertIn('faceroll_location_diagnostic reason=' + reason, message)
+                distance = distance_meters(33, -97, sample['latitude'], sample['longitude'])
+                self.assertIn(f'distance_m={distance:.1f}', message)
+                self.assertIn(f'gps_accuracy_m={sample["accuracyMeters"]:.1f}', message)
+                self.assertIn('radius_m=50.0', message)
+                self.assertIn(f'outside_by_m={max(0, distance - 50):.1f}', message)
+                self.assertIn(f'required_radius_m={distance + sample["accuracyMeters"]:.1f}', message)
+                self.assertIn('zone_source=session_snapshot', message)
+                self.assertIn('face_check=' + ('not_used_opt_out' if opted_out else 'passed'), message)
+                for field in ('latitude', 'longitude', 'capturedAtMs', 'image', 'uid'):
+                    self.assertNotIn(field, message)
+        self.db.data['users', UID]['optOutFlag'] = False
+        self.assertEqual(self.db.data, before)
+
+        for override in ({'FACEROLL_LOCATION_DIAGNOSTICS': '0'}, {'FACEROLL_DEMO_MODE': '0'},
+                         {'FACEROLL_FIREBASE_MODE': 'production'}, {'FIRESTORE_EMULATOR_HOST': ''},
+                         {'FIREBASE_AUTH_EMULATOR_HOST': ''}):
+            app = diagnostic_app(environment | override)
+            with self.assertNoLogs(app.logger, level='INFO'):
+                response = self.post(self.body(location=position(latitude=33.001)), client=app.test_client())
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.get_json()['error'], 'location_unverified')
+        self.assertEqual(self.db.data, before)
 
     def use_location_only(self):
         self.db.data['users', UID].update(optOutFlag=True, faceEnrolled=False, faceConsentRevision=1,
@@ -575,12 +642,51 @@ class CheckInApiTests(unittest.TestCase):
         self.assertEqual(self.db.data, before)
         self.assertEqual(self.embedding_calls, 1)
 
+    def test_corrected_phone_status_never_replays_a_stale_receipt_in_either_consent_mode(self):
+        original = copy.deepcopy(self.db.data)
+        for opted_out in (False, True):
+            self.db.data = copy.deepcopy(original)
+            self.db.data['users', UID]['optOutFlag'] = opted_out
+            body = self.body(image=None) if opted_out else self.body()
+            accepted = self.post(body).get_json()
+            self.assertEqual(accepted['status'], 'present')
+            saved = copy.deepcopy(self.db.data)
+            for status in ('late', 'absent'):
+                with self.subTest(opted_out=opted_out, corrected=status):
+                    self.db.data = copy.deepcopy(saved)
+                    self.db.data['attendance', ATTENDANCE]['status'] = status
+                    calls = self.embedding_calls
+                    self.assert_rejected('attendance_already_recorded', body, status=409)
+                    self.assertEqual(self.db.data['attendance', ATTENDANCE]['status'], status)
+                    self.assertEqual(self.db.data[RECEIPTS, ATTENDANCE]['status'], 'present')
+                    self.assertEqual(self.embedding_calls, calls)
+
+    def test_replaced_attendance_or_changed_verification_metadata_does_not_replay_phone_receipt(self):
+        self.post()
+        original = copy.deepcopy(self.db.data)
+        for changes in ({'source': 'instructor_override'}, {'source': 'classroom_camera'},
+                        {'source': 'session_default'}, {'locationStatus': 'not_checked'},
+                        {'time': '2026-11-10T00:00:00.000Z'}):
+            with self.subTest(changes=changes):
+                self.db.data = copy.deepcopy(original)
+                self.db.data['attendance', ATTENDANCE].update(changes)
+                self.assert_rejected('attendance_already_recorded', status=409)
+        self.assertEqual(self.embedding_calls, 1)
+
     def test_defaults_camera_overrides_and_forged_legacy_client_rows_are_never_overwritten(self):
-        for source in ('session_default', 'classroom_camera', 'manual_override', 'phone_face_verification'):
+        for source in ('session_default', 'classroom_camera', 'manual_override', 'instructor_manual', 'phone_face_verification'):
             self.db.data['attendance', ATTENDANCE] = dict(uid=UID, sessionId=SESSION, courseId='COURSE', status='present',
                 source=source, locationStatus='in_zone', verificationVersion=1)
             self.assert_rejected('attendance_already_recorded', status=409)
         self.assertEqual(self.embedding_calls, 0)
+
+    def test_manual_attendance_supersedes_an_old_phone_receipt_without_repeating_inference(self):
+        self.assertEqual(self.post().status_code, 200)
+        self.db.data['attendance', ATTENDANCE].update(source='instructor_manual', status='late', method='Instructor manual')
+        original = copy.deepcopy(self.db.data)
+        self.assert_rejected('attendance_already_recorded', status=409)
+        self.assertEqual(self.db.data, original)
+        self.assertEqual(self.embedding_calls, 1)
 
     def test_missing_or_mismatched_receipt_attendance_never_recreates_or_leaks_other_identity(self):
         self.post()

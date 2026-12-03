@@ -3,13 +3,13 @@
 All phone-facing endpoints require trusted HTTPS. Emulator and production modes
 cannot be mixed; raw emulator HTTP endpoints are loopback-only. Current check-in,
 privacy, deployment and validation guidance is consolidated in the
-[project README](../README.md#verified-attendance-check-in).
+[project README](../../README.md#verified-attendance-check-in).
 
 ## Purpose
 
 The API is the authenticated mobile adapter around the shared `Facenet512` recognition core. It supports student enrollment, private one-to-one verification, enrollment deletion, and backend-verified attendance check-in. It does not expose classroom recognition or session-control operations.
 
-The mobile application uses this API for three-photo enrollment and attendance check-in: location only when opted out of facial recognition, face plus location when opted in. The old `backend/app.py` service remains temporarily available only for migration and must not create shared enrollment records.
+The mobile application uses this API for three-photo enrollment and attendance check-in: location only when opted out of facial recognition, face plus location when opted in. The API and classroom worker use the same recognition core and encrypted enrollment format.
 
 The Expo app reads the API address from `EXPO_PUBLIC_RECOGNITION_API_URL`. It sends the current Firebase ID token automatically and never places a UID in an enrollment or recognition request body.
 
@@ -71,8 +71,8 @@ location checks. An enabled saved classroom zone is required in both modes.
 Opted-in students also require enrollment and face verification; opted-out
 students submit `image: null`, with no face reads/inference even during deletion.
 Requires HTTPS and returns only attendance metadata. See the
-[check-in summary](../README.md#verified-attendance-check-in) and canonical
-[request/response schema](../FaceRoll-System/recognition/faceroll_recognition/checkin.schema.json).
+[check-in summary](../../README.md#verified-attendance-check-in) and canonical
+[request/response schema](../../FaceRoll-System/recognition/faceroll_recognition/checkin.schema.json).
 
 ## Local Storage and Privacy
 
@@ -98,7 +98,7 @@ The service recognizes these environment variables:
 | `FIRESTORE_EMULATOR_HOST` | None | Optional Firestore emulator address |
 | `GCLOUD_PROJECT` | None | Project ID required when using Firebase emulators |
 
-The default loopback binding prevents accidental network exposure. Use the HTTPS LAN or Tailscale launcher for phone access. The combined check-in endpoint also rejects cleartext HTTP; production reverse proxies must supply trusted scheme information as described in the [production configuration](../README.md#production-configuration).
+The default loopback binding prevents accidental network exposure. Use the HTTPS LAN or Tailscale launcher for phone access. The combined check-in endpoint also rejects cleartext HTTP; production reverse proxies must supply trusted scheme information as described in the [production configuration](../../README.md#production-configuration).
 
 When both Firebase emulator variables are set, the API uses anonymous credentials only for the local Firestore emulator. Production Firestore access continues to require normal Firebase Admin credentials.
 

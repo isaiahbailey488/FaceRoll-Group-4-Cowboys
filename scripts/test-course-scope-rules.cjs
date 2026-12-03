@@ -1,5 +1,7 @@
 // Deliberately fixed to an isolated emulator project, never the running demo.
 const assert = require('node:assert/strict');
+const { initializeApp, deleteApp } = require('firebase/app');
+const { getFirestore, connectFirestoreEmulator, runTransaction, doc, terminate } = require('firebase/firestore');
 const port = Number(process.argv[2] || 8185);
 const project = 'demo-faceroll-session-policy';
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid emulator port');
@@ -23,7 +25,7 @@ const fields = value => Object.fromEntries(Object.entries(value).map(([key, item
 let assertions = 0;
 async function request(path, uid, expected, body, method = 'POST') {
   const result = await fetch(base + path, { method, signal: AbortSignal.timeout(20000),
-    headers: { Authorization: `Bearer ${uid === 'owner' ? 'owner' : token(uid)}`, 'Content-Type': 'application/json' },
+    headers: { ...(uid ? { Authorization: `Bearer ${uid === 'owner' ? 'owner' : token(uid)}` } : {}), 'Content-Type': 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const text = await result.text();
@@ -39,10 +41,41 @@ const query = (name, uid, filters, expected = 200) => request(':runQuery', uid, 
   from: [{ collectionId: name }], ...(filters ? { where: { compositeFilter: { op: 'AND', filters: Object.entries(filters).map(([name, value]) => ({ fieldFilter: { field: { fieldPath: name }, op: 'EQUAL', value: field(value) } })) } } } : {}),
 } });
 
+// Use the same read-before-write transaction as createDocumentIfAbsent in the dashboard.
+async function checkCourseCreation() {
+  const courseId = 'new-course';
+  await read('courses/' + courseId, 'teacher-a', 404);
+  await read('courses/' + courseId, null, 403);
+  const app = initializeApp({ projectId: project, apiKey: 'emulator-only' }, 'course-creation');
+  const db = getFirestore(app);
+  connectFirestoreEmulator(db, '127.0.0.1', port, { mockUserToken: token('teacher-a') });
+  const reference = doc(db, 'courses', courseId);
+  const create = data => runTransaction(db, async transaction => {
+    if ((await transaction.get(reference)).exists()) return false;
+    transaction.set(reference, data);
+    return true;
+  });
+  try {
+    assert.equal(await create({ courseId, instructorId: 'teacher-a', courseName: 'New Course' }), true);
+    assertions++;
+    assert.equal(await create({ courseId, instructorId: 'teacher-a', courseName: 'Replacement' }), false);
+    assertions++;
+  } finally {
+    await terminate(db);
+    await deleteApp(app);
+  }
+  const saved = JSON.parse(await read('courses/' + courseId, 'teacher-a'));
+  assert.equal(saved.fields.courseName.stringValue, 'New Course'); assertions++;
+  await read('courses/' + courseId, 'teacher-b', 403);
+  await write('courses/' + courseId, { instructorId: 'teacher-b' }, 'teacher-b', 403);
+  await write('courses/student-created', { courseId: 'student-created', instructorId: 'student-a' }, 'student-a', 403);
+}
+
 async function main() {
   for (const [uid, role] of [['teacher-a', 'instructor'], ['teacher-b', 'instructor'], ['administrator', 'admin'], ['student-a', 'student'], ['student-b', 'student']]) {
     await write('users/' + uid, { uid, userId: uid, role, studentId: '1234567', displayName: uid });
   }
+  await checkCourseCreation();
   for (const letter of ['a', 'b']) {
     await write('courses/course-' + letter, { courseId: 'course-' + letter, instructorId: 'teacher-' + letter, name: letter });
     await write('sessions/session-' + letter, { courseId: 'course-' + letter, status: 'closed', startTime: '2026-10-01T10:00:00Z' });

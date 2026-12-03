@@ -130,7 +130,12 @@ function screenHarness(filename, options = {}) {
   let permissionRequests = 0, permissionQueries = 0;
   const stubs = {
     react, 'react-native': native,
-    'expo-camera': { CameraView, useCameraPermissions: () => [permission, () => permissionRequests++, async () => {
+    'expo-camera': { CameraView, useCameraPermissions: () => [permission, async () => {
+      permissionRequests++;
+      const response = options.requestCameraPermission ? await options.requestCameraPermission() : null;
+      if (response) { Object.assign(permission, response); dirty = true; }
+      return { ...permission };
+    }, async () => {
       permissionQueries++; if (options.getCameraPermission) Object.assign(permission, await options.getCameraPermission());
       dirty = true; return permission;
     }] },
@@ -390,6 +395,79 @@ test('location-only check-in replaces an expired reading in the same tap without
   assert.equal(screen.uploads.length, 1); assert.equal(screen.uploads[0].data.location, current);
   assert.equal(screen.uploads[0].data.image, null); assert.equal(screen.photos, 0); assert.equal(screen.mounts, 0);
   assert.equal(screen.permissionRequests, 0);
+});
+
+test('enrollment requests permission only once after denial and never repeats on app resume', async () => {
+  const screen = screenHarness('face-enrollment.tsx', {
+    permissionGranted: false, requestCameraPermission: async () => ({ granted: false, canAskAgain: true }),
+  });
+  await screen.settle(); await screen.settle();
+  assert.equal(screen.permissionRequests, 1); assert.equal(screen.cameraMounted, false);
+  screen.appState('inactive'); screen.appState('active'); await screen.settle();
+  assert.equal(screen.permissionRequests, 1); assert.equal(screen.permissionQueries, 1);
+  screen.press('Grant Camera Access'); await screen.settle(); assert.equal(screen.permissionRequests, 2);
+  await screen.settle(); assert.equal(screen.permissionRequests, 2);
+});
+
+test('enrollment blocked permission opens Settings, refreshes status and requires explicit camera resume', async () => {
+  const screen = screenHarness('face-enrollment.tsx', {
+    permissionGranted: false, canAskCameraAgain: false,
+    getCameraPermission: async () => ({ granted: true, canAskAgain: true }),
+  });
+  await screen.settle(); assert.equal(screen.permissionRequests, 0);
+  screen.press('Open Settings'); assert.equal(screen.openedSettings, 1);
+  screen.appState('background'); screen.appState('active'); await screen.settle();
+  assert.equal(screen.permissionQueries, 1); assert.equal(screen.cameraMounted, false);
+  assert.equal(screen.photos, 0); assert.equal(screen.permissionRequests, 0);
+  screen.press('Resume enrollment camera'); await screen.settle(); assert.equal(screen.cameraMounted, true);
+  screen.press('Take enrollment photo'); await screen.settle(); assert.equal(screen.photos, 1);
+});
+
+test('enrollment permission errors remain recoverable without unhandled rejections or automatic retry', async () => {
+  let attempts = 0;
+  const screen = screenHarness('face-enrollment.tsx', {
+    permissionGranted: false, requestCameraPermission: async () => {
+      if (++attempts === 1) throw new Error('Native permission query failed');
+      return { granted: true, canAskAgain: true };
+    },
+  });
+  await screen.settle(); await screen.settle();
+  assert.equal(screen.permissionRequests, 1); assert.equal(screen.alerts.length, 1);
+  screen.press('Grant Camera Access'); await screen.settle();
+  assert.equal(screen.permissionRequests, 2); assert.equal(screen.cameraMounted, true);
+});
+
+test('enrollment prevents overlapping permission requests and handles a blocked result', async () => {
+  const pending = deferred();
+  const screen = screenHarness('face-enrollment.tsx', { permissionGranted: false, requestCameraPermission: () => pending.promise });
+  await screen.settle(); screen.press('Grant Camera Access'); screen.press('Grant Camera Access');
+  assert.equal(screen.permissionRequests, 1);
+  pending.resolve({ granted: false, canAskAgain: false }); await screen.settle();
+  assert.equal(screen.permissionRequests, 1); assert.equal(screen.cameraMounted, false);
+  assert.ok(screen.button('Open Settings'));
+});
+
+test('an enrollment permission status response after navigation cannot reopen the camera', async () => {
+  const pending = deferred();
+  const screen = screenHarness('face-enrollment.tsx', {
+    permissionGranted: false, canAskCameraAgain: false, getCameraPermission: () => pending.promise,
+  });
+  await screen.settle(); screen.press('Open Settings');
+  screen.appState('background'); screen.appState('active'); screen.focus(false);
+  pending.resolve({ granted: true, canAskAgain: true }); await screen.settle();
+  assert.equal(screen.permissionQueries, 1); assert.equal(screen.cameraMounted, false);
+  screen.appState('background'); screen.appState('active'); await screen.settle();
+  assert.equal(screen.permissionQueries, 1);
+});
+
+test('reopening enrollment permits one new request while opt-out still blocks all requests', async () => {
+  const screen = screenHarness('face-enrollment.tsx', { permissionGranted: false,
+    requestCameraPermission: async () => ({ granted: false, canAskAgain: true }) });
+  await screen.settle(); assert.equal(screen.permissionRequests, 1);
+  screen.focus(false); screen.focus(true); await screen.settle();
+  assert.equal(screen.permissionRequests, 2);
+  screen.privacy('opted_out'); screen.appState('background'); screen.appState('active'); await screen.settle();
+  assert.equal(screen.permissionRequests, 2); assert.equal(screen.permissionQueries, 0); assert.equal(screen.cameraMounted, false);
 });
 
 test('both screens use identical measured guide bounds and leave scrollable controls below on small and large phones', async () => {

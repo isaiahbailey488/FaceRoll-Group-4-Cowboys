@@ -20,6 +20,8 @@ The source photographs are discarded after embedding generation. During verifica
 
 ## Version 1 JSON Shape
 
+This is the decrypted enrollment payload. Enrollment files on disk wrap this payload in an AES-256-GCM encrypted envelope.
+
 ```json
 {
   "schema_version": 1,
@@ -75,7 +77,7 @@ The schema intentionally excludes raw face images, source image paths, authentic
 
 `EnrollmentReader` provides read-only access for classroom recognition. It can load one student or return a bulk-load report containing valid records and controlled rejection details. A malformed or legacy record does not stop other students from loading.
 
-`MobileEnrollmentStore` provides atomic enrollment replacement and deletion for the future authenticated mobile service. Every mutation requires an `authenticated_uid` that exactly matches the record's `student_uid`. This parameter must come from a verified Firebase ID token once the mobile API is implemented; accepting a UID from an unverified request body is not sufficient authentication.
+`MobileEnrollmentStore` provides atomic enrollment replacement and deletion for the authenticated mobile API. Every mutation requires an `authenticated_uid` that exactly matches the record's `student_uid`. The API obtains this identity from a verified Firebase ID token rather than accepting an identity from the request body.
 
 Storage filenames use the validated Firebase UID:
 
@@ -83,6 +85,4 @@ Storage filenames use the validated Firebase UID:
 <firebase-uid>.json
 ```
 
-On POSIX systems the directory is restricted to mode `0700` and files to `0600`. Writes are flushed to a temporary file and atomically replaced. Symbolic-link records, unsafe UIDs, oversized files, malformed JSON, mismatched filename identities, and incompatible models are rejected.
-
-The storage layer does not store raw images. Encryption at rest and operating-system key protection must still be added before production biometric use.
+The storage layer does not store raw images. It encrypts enrollment records with AES-256-GCM using `FACEROLL_EMBEDDING_KEY` or `FACEROLL_EMBEDDING_KEY_FILE`. Keep the key outside source control and restrict operating-system access to the key and enrollment directory.

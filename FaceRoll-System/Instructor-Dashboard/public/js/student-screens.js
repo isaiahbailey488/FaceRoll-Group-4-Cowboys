@@ -760,6 +760,17 @@
     const recognizedElement = document.getElementById('i2ojcf');
     const lateElement = document.getElementById('imevvg');
     if (!tbody) return;
+    const manualButton = document.getElementById('liveManualAttendanceButton');
+    const manualDialog = document.getElementById('manualAttendanceDialog');
+    const manualForm = document.getElementById('manualAttendanceForm');
+    const manualStudent = document.getElementById('manualAttendanceStudent');
+    const manualSearch = document.getElementById('manualAttendanceSearch');
+    const manualStatus = document.getElementById('manualAttendanceStatus');
+    const manualReason = document.getElementById('manualAttendanceReason');
+    const manualSave = document.getElementById('manualAttendanceSave');
+    const manualCancel = document.getElementById('manualAttendanceCancel');
+    const manualFeedback = document.getElementById('manualAttendanceFeedback');
+    const manualLiveFeedback = document.getElementById('liveManualAttendanceFeedback');
     const policyApi = window.FaceRollSessionPolicy;
     if (!policyApi) { tbody.textContent = 'Reload the page to load attendance settings.'; return; }
 
@@ -798,16 +809,136 @@
     let sessionGeneration = 0;
     let bridgePollPromise = null;
     let dateRefreshTimer = null;
+    let manualBusy = false;
+    let manualOpen = false;
+    let manualLoaded = false;
+    let manualGeneration = 0;
+    let manualStudents = [];
+
+    function manualIsAvailable() {
+      return !disposed && activeSessionDocId && activeSessionRecord && activeSessionRecord.status === 'active';
+    }
+    function updateManualControls() {
+      const available = manualIsAvailable() && !sessionActionBusy && !manualBusy;
+      if (manualButton) manualButton.disabled = !available;
+      if (manualSave) manualSave.disabled = !available || !manualLoaded || !manualStudent.value;
+      if (manualSearch) manualSearch.disabled = !manualLoaded || manualBusy;
+      if (manualStudent) manualStudent.disabled = !manualLoaded || manualBusy;
+      if (manualStatus) manualStatus.disabled = manualBusy;
+      if (manualReason) manualReason.disabled = manualBusy;
+      if (manualCancel) manualCancel.textContent = manualBusy ? 'Close' : 'Cancel';
+    }
+    function setManualFeedback(element, text, error) {
+      if (!element) return;
+      element.textContent = text;
+      element.classList[error ? 'add' : 'remove']('is-error');
+    }
+    function closeManualDialog() {
+      manualGeneration += 1;
+      manualOpen = false;
+      if (manualDialog && typeof manualDialog.close === 'function') manualDialog.close();
+      updateManualControls();
+    }
+    function filterManualStudents() {
+      if (!manualStudent) return;
+      const selected = manualStudent.value;
+      const query = String(manualSearch.value || '').trim().toLowerCase();
+      const visible = manualStudents.filter(student => (student.name + ' ' + student.studentId).toLowerCase().includes(query));
+      manualStudent.innerHTML = '';
+      const prompt = document.createElement('option'); prompt.value = '';
+      prompt.textContent = visible.length ? 'Select a student' : 'No students available';
+      manualStudent.appendChild(prompt);
+      visible.forEach(student => {
+        const option = document.createElement('option'); option.value = student.uid;
+        option.textContent = student.name + (student.studentId ? ' — ' + student.studentId : '');
+        manualStudent.appendChild(option);
+      });
+      manualStudent.value = visible.some(student => student.uid === selected) ? selected : '';
+      updateManualControls();
+    }
+    async function openManualDialog() {
+      if (!manualIsAvailable() || manualBusy || sessionActionBusy || !manualDialog) return;
+      const sessionId = activeSessionDocId, courseId = activeCourseId, generation = ++manualGeneration;
+      manualOpen = true; manualLoaded = false; manualStudents = [];
+      manualSearch.value = ''; manualStudent.value = ''; manualReason.value = ''; manualStatus.value = 'present';
+      document.getElementById('manualAttendanceCourse').textContent = activeCourseName;
+      setManualFeedback(manualFeedback, 'Loading enrolled students…');
+      setManualFeedback(manualLiveFeedback, '');
+      if (typeof manualDialog.showModal === 'function') manualDialog.showModal();
+      updateManualControls();
+      try {
+        const [memberships, attendance] = await Promise.all([
+          firebaseApi.readQueryDocs('enrollments', { filters: [{ field: 'courseId', operator: '==', value: courseId },
+            { field: 'status', operator: '==', value: 'active' }] }),
+          firebaseApi.readQueryDocs('attendance', { filters: [{ field: 'sessionId', operator: '==', value: sessionId },
+            { field: 'courseId', operator: '==', value: courseId }] }),
+        ]);
+        const uids = window.FaceRollCourseRoster.activeRosterUids(memberships, courseId);
+        const students = uids.length ? await firebaseApi.readDocuments('users', uids, { enrollments: memberships }) : [];
+        if (disposed || !manualOpen || generation !== manualGeneration || sessionId !== activeSessionDocId || !manualIsAvailable()) return;
+        const recorded = new Set(attendance.map(row => String(row.uid || row.userId || '')));
+        manualStudents = students.filter(student => uids.includes(student.id) && !recorded.has(student.id) &&
+          (student.role || student.userType) === 'student').map(student => ({
+          uid: student.id, name: getUserDisplayName(student), studentId: String(student.studentId || ''),
+        })).sort((left, right) => left.name.localeCompare(right.name));
+        manualLoaded = true;
+        filterManualStudents();
+        setManualFeedback(manualFeedback, manualStudents.length ? 'Choose a student and confirm their attendance.' : 'No unrecorded enrolled students are available. Use the student profile to correct existing records.');
+        if (manualStudents.length && typeof manualSearch.focus === 'function') manualSearch.focus();
+      } catch (error) {
+        if (disposed || !manualOpen || generation !== manualGeneration) return;
+        setManualFeedback(manualFeedback, 'Unable to load students. Check your connection, then close and reopen this dialog.', true);
+      }
+    }
+    async function saveManualAttendance(event) {
+      event.preventDefault();
+      if (manualBusy || !manualOpen || !manualLoaded || !manualIsAvailable()) return;
+      const student = manualStudents.find(row => row.uid === manualStudent.value);
+      if (!student || !['present', 'late'].includes(manualStatus.value)) return;
+      const sessionId = activeSessionDocId, courseId = activeCourseId;
+      manualBusy = true;
+      setStartButtonState(true, false);
+      setManualFeedback(manualFeedback, 'Saving attendance…');
+      setManualFeedback(manualLiveFeedback, 'Saving manual attendance…');
+      try {
+        const created = await firebaseApi.markManualAttendance(sessionId, courseId, student.uid, manualStatus.value, manualReason.value);
+        if (disposed || activeSessionDocId !== sessionId) return;
+        const message = created ? 'Attendance saved for ' + student.name + '.'
+          : 'Attendance is already recorded for ' + student.name + '. Use the student profile to make a correction.';
+        closeManualDialog();
+        setManualFeedback(manualLiveFeedback, message);
+        await fetchRows();
+      } catch (error) {
+        if (disposed || activeSessionDocId !== sessionId) return;
+        const message = error.code === 'manual_attendance' ? error.message
+          : 'Attendance could not be confirmed. Check the live table before retrying, or refresh to verify your connection and access.';
+        setManualFeedback(manualOpen ? manualFeedback : manualLiveFeedback, message, true);
+      } finally {
+        manualBusy = false;
+        if (!disposed) {
+          setStartButtonState(Boolean(activeSessionDocId), sessionActionBusy);
+          if (activeSessionRecord && activeSessionRecord.status === 'closing') startButton.textContent = 'Finish Session';
+          updateManualControls();
+        }
+      }
+    }
+    if (manualButton) manualButton.addEventListener('click', openManualDialog);
+    if (manualForm) manualForm.addEventListener('submit', saveManualAttendance);
+    if (manualCancel) manualCancel.addEventListener('click', closeManualDialog);
+    if (manualDialog) manualDialog.addEventListener('cancel', function (event) { event.preventDefault(); closeManualDialog(); });
+    if (manualSearch) manualSearch.addEventListener('input', filterManualStudents);
+    if (manualStudent) manualStudent.addEventListener('change', updateManualControls);
 
     function setSessionStatus(t) { if (sessionStatusValue) sessionStatusValue.textContent = t; }
     function setStartButtonState(started, busy) {
       if (!startButton) return;
       startButton.textContent = busy ? 'Working...' : started ? 'Stop Session' : 'Start Session';
-      startButton.disabled = Boolean(busy);
+      startButton.disabled = Boolean(busy || manualBusy);
       startButton.style.opacity = busy ? '0.75' : '1';
       startButton.style.cursor = busy ? 'wait' : 'pointer';
       if (courseSelect) courseSelect.disabled = started || busy;
       if (sessionDateInput) sessionDateInput.readOnly = true;
+      updateManualControls();
     }
     function renderEmpty() {
       tbody.innerHTML = '<tr><td colspan="5">No check-ins yet for this session.</td></tr>';
@@ -852,6 +983,7 @@
     }
 
     function resetIdle(options) {
+      closeManualDialog();
       const keepAttendance = options && options.keepAttendance;
       stopSessionListener();
       sessionStartedAt = null;
@@ -883,6 +1015,7 @@
         classroom_camera: 'Facial recognition',
         phone_location_verification: 'Location check',
         instructor_override: 'Instructor override',
+        instructor_manual: 'Instructor manual',
         session_default: 'Session default',
       };
       const source = String(entry.source || '').trim().toLowerCase();
@@ -918,6 +1051,7 @@
         if (cls) row.children[2].firstElementChild.classList.add(cls);
         row.children[3].textContent = e.recordedTime;
         row.children[4].textContent = liveAttendanceMethod(e);
+        if (e.manualReason) row.children[4].title = 'Reason: ' + e.manualReason;
         tbody.appendChild(row);
       });
     }
@@ -1068,6 +1202,7 @@
               studentName: displayName,
               method: d.method,
               source: d.source,
+              manualReason: d.source === 'instructor_manual' && typeof d.manualReason === 'string' ? d.manualReason : '',
               course: courseMap.get(cid) || activeCourseName || 'Unknown Course',
               status: normalizeStatus(getFirstDefined(d, ['status']) || 'present') || 'Present',
               recordedTime: formatTimeDisplay(getFirstDefined(d, ['time', 'createdAt'])),
@@ -1370,6 +1505,7 @@
             });
           } else if (updated.status === 'closing') {
             activeSessionRecord = updated;
+            closeManualDialog();
             stopTimer(); stopBridgePoller(); stopRosterListener();
             setSessionStatus('Finishing attendance');
             startButton.textContent = 'Finish Session';
@@ -1542,6 +1678,7 @@
     window.addEventListener('faceroll:courses-updated', function () { loadCourses().catch(console.error); });
     window.addEventListener('pagehide', function () {
       disposed = true;
+      closeManualDialog();
       if (dateRefreshTimer) clearInterval(dateRefreshTimer);
       dateRefreshTimer = null;
       stopSessionListener(); stopTimer(); stopPoller(); stopRosterListener(); stopBridgePoller();
@@ -1550,12 +1687,12 @@
 
     if (startButton) {
       startButton.addEventListener('click', async function () {
-        if (sessionActionBusy || startButton.disabled || disposed) return;
+        if (sessionActionBusy || manualBusy || startButton.disabled || disposed) return;
         sessionActionBusy = true;
         try {
           if (activeSessionDocId !== null) await handleStop();
           else await handleStart();
-        } finally { sessionActionBusy = false; }
+        } finally { sessionActionBusy = false; updateManualControls(); }
       });
     }
   }

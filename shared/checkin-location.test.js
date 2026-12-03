@@ -28,14 +28,15 @@ function harness(overrides = {}) {
     calls, stages, timers, controller,
     collect(requirement = required, settleMs = 0) {
       return collectCheckInLocation(provider, { requirement, signal: controller.signal, isActive: () => active,
-        onStage: stage => stages.push(stage), now: () => overrides.now ? overrides.now(clock) : clock, settleMs,
+        onStage: stage => stages.push(stage), now: () => overrides.now ? overrides.now(clock) : clock,
+        ...(settleMs === null ? {} : { settleMs }),
         schedule: (callback, duration) => { const id = Symbol(); timers.set(id, callback); durations.set(id, duration); return id; },
         unschedule: id => timers.delete(id) });
     },
     position: value => update(value), error: () => failure('private native details'),
     timeout: () => [...timers.values()].forEach(callback => callback()),
     advance: ms => { clock += ms; },
-    settle: () => { for (const [id, callback] of [...timers]) if (durations.get(id) === 3000) { timers.delete(id); callback(); } },
+    settle: (duration = 3000) => { for (const [id, callback] of [...timers]) if (durations.get(id) === duration) { timers.delete(id); callback(); } },
     inactive: () => { active = false; }, get removed() { return removed; },
   };
 }
@@ -50,6 +51,26 @@ test('settling selects the best reported fresh accuracy without averaging or lea
   h.advance(1000); h.settle(); const sample = await request;
   assert.equal(sample.accuracyMeters, 5); assert.equal(sample.latitude, 33.00001);
   assert.equal(sample.capturedAtMs, NOW + 1000); assert.equal(h.removed, 1); assert.equal(h.timers.size, 0);
+});
+
+test('default sampling waits ten seconds and retains a better fix arriving after the old three-second window', async () => {
+  const h = harness(); let done = false;
+  // null leaves the production settling default in effect.
+  const request = h.collect(required, null).then(value => { done = true; return value; });
+  await flush();
+  h.position(fix({ coords: { latitude: 33, longitude: -97, accuracy: 10.3 } }));
+  h.advance(3000); h.settle(3000); await flush();
+  assert.equal(done, false); assert.equal(h.removed, 0);
+  h.advance(5000);
+  h.position(fix({ coords: { latitude: 33.00001, longitude: -97, accuracy: 4 }, timestamp: NOW + 8000 }));
+  h.advance(1000);
+  h.position(fix({ coords: { latitude: 33.00002, longitude: -97, accuracy: 8 }, timestamp: NOW + 9000 }));
+  assert.equal(done, false);
+  h.advance(1000); h.settle(10000);
+  const sample = await request;
+  assert.equal(sample.accuracyMeters, 4); assert.equal(sample.latitude, 33.00001);
+  assert.equal(sample.capturedAtMs, NOW + 8000);
+  assert.equal(h.removed, 1); assert.equal(h.timers.size, 0);
 });
 
 test('a recent cached sample from before this attempt is not accepted', async () => {
@@ -110,6 +131,19 @@ test('normalization preserves sample time and mock signal, drops unused fields a
   assert.throws(() => sampleFromPosition(fix({ mocked: true }), 15, NOW), { code: 'location_mocked' });
 });
 
+test('the displayed 15 m setting accepts real GPS accuracy up to 50 m without changing the saved requirement', async () => {
+  const requirement = courseLocationRequirement({ location: {
+    enabled: true, latitude: 33, longitude: -97, radiusMeters: 15 } });
+  assert.deepEqual(requirement, required);
+  const h = harness(); const request = h.collect(requirement); await flush();
+  h.position(fix({ coords: { latitude: 33, longitude: -97, accuracy: 50 } }));
+  assert.equal((await request).accuracyMeters, 50);
+  assert.throws(() => sampleFromPosition(fix({ coords: { latitude: 33, longitude: -97, accuracy: 50.001 } }), 15, NOW),
+    { code: 'location_inaccurate' });
+  assert.throws(() => sampleFromPosition(fix({ coords: { latitude: 33, longitude: -97, accuracy: 15 } }), 14, NOW),
+    { code: 'location_inaccurate' });
+});
+
 test('freshness and clock boundaries preserve margin for backend delivery', () => {
   const normalized = sampleFromPosition(fix({ timestamp: NOW - MAX_SAMPLE_AGE_MS }), 15, NOW);
   assert.equal(isSampleFresh(normalized, NOW), true);
@@ -163,7 +197,7 @@ test('denied, blocked, approximate permission and disabled services have control
 test('stale or inaccurate updates wait for a fresh accurate fix instead of using cached positions', async () => {
   const h = harness(); const request = h.collect(); await flush();
   h.position(fix({ timestamp: NOW - 30000 }));
-  h.position(fix({ coords: { latitude: 33, longitude: -97, accuracy: 30 } }));
+  h.position(fix({ coords: { latitude: 33, longitude: -97, accuracy: 60 } }));
   assert.equal(h.removed, 0);
   h.position(fix());
   assert.equal((await request).accuracyMeters, 3);
@@ -173,7 +207,7 @@ test('stale or inaccurate updates wait for a fresh accurate fix instead of using
 test('poor accuracy and no updates time out, removing the subscription', async () => {
   for (const poorAccuracy of [false, true]) {
     const h = harness(); const request = h.collect(); await flush();
-    if (poorAccuracy) h.position(fix({ coords: { latitude: 33, longitude: -97, accuracy: 20 } }));
+    if (poorAccuracy) h.position(fix({ coords: { latitude: 33, longitude: -97, accuracy: 60 } }));
     h.timeout();
     await assert.rejects(request, { code: poorAccuracy ? 'location_inaccurate' : 'location_timeout' });
     assert.equal(h.removed, 1); assert.equal(h.timers.size, 0);

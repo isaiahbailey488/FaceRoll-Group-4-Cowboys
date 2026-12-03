@@ -164,6 +164,20 @@ class AttendanceEmulatorTests(unittest.TestCase):
         self.assertEqual(sorted(result['duplicate'] for _, result in results), [False, True])
         self.assertEqual(results[0][1]['recordedAt'], results[1][1]['recordedAt'])
 
+    def test_instructor_status_corrections_do_not_replay_the_original_phone_confirmation(self):
+        teacher = self.client_authorization(self.teacher)
+        status, accepted = self.submit()
+        self.assertEqual(status, 200, accepted)
+        path = f'attendance/{self.attendance_id}'
+        self.inference_hook = lambda: self.fail('A corrected record must not trigger another face comparison')
+        for corrected in ('late', 'absent'):
+            self.client_update(path, {'status': corrected}, teacher, 200)
+            status, result = self.submit()
+            self.assertEqual(status, 409, result)
+            self.assertEqual(result['error'], 'attendance_already_recorded')
+            self.assertEqual(self.db.collection('attendance').document(self.attendance_id).get().to_dict()['status'], corrected)
+            self.assertEqual(self.db.collection(RECEIPTS).document(self.attendance_id).get().to_dict()['status'], accepted['status'])
+
     def test_current_zone_is_reloaded_after_inference_and_rejection_has_no_attendance(self):
         self.inference_hook = lambda: self.course_ref.update({'location.latitude': 34})
         status, rejected = self.submit()
@@ -199,7 +213,7 @@ class AttendanceEmulatorTests(unittest.TestCase):
         path = f'attendance/{self.attendance_id}'
         for location_enabled in (True, False):
             self.course_ref.update({'location.enabled': location_enabled})
-            for source in ('phone_face_verification', 'phone_location_verification', 'classroom_camera', 'session_default', 'instructor_override', ''):
+            for source in ('phone_face_verification', 'phone_location_verification', 'classroom_camera', 'session_default', 'instructor_override', 'instructor_manual', ''):
                 with self.subTest(location_enabled=location_enabled, source=source):
                     self.client_update(path, self.attendance_row(source=source), self.authorization)
         # Omission of verification fields and old sessions without policyVersion
@@ -320,6 +334,58 @@ class AttendanceEmulatorTests(unittest.TestCase):
             self.client_update(path, default, teacher, 200)
         self.client_commit([{'delete': self.document_name(path)}], other_teacher)
         self.client_commit([{'delete': self.document_name(path)}], teacher, 200)
+
+
+    def manual_write(self, **changes):
+        row = self.attendance_row(source='instructor_manual', method='Instructor manual',
+            recordedBy=self.teacher, manualReason='Phone unavailable', locationStatus='not_checked') | changes
+        row.pop('time', None)
+        write = self.update_write(f'attendance/{self.attendance_id}', row)
+        write['updateTransforms'] = [{'fieldPath': field, 'setToServerValue': 'REQUEST_TIME'} for field in ('time', 'createdAt')]
+        return write
+
+    def test_live_manual_attendance_is_attributed_and_cannot_be_replaced_by_automation(self):
+        teacher = self.client_authorization(self.teacher)
+        self.db.collection('users').document(self.uid).update({'optOutFlag': True, 'faceEnrolled': False})
+        # Instructor fallback remains available after the automatic check-in window.
+        self.session_ref.update({'startTime': '2020-01-01T12:00:00.000Z', 'startedAtMs': 1577880000000})
+        self.client_commit([self.manual_write()], teacher, 200)
+        path = f'attendance/{self.attendance_id}'
+        row = self.db.collection('attendance').document(self.attendance_id).get().to_dict()
+        self.assertEqual(row['recordedBy'], self.teacher)
+        self.assertEqual(row['time'], row['createdAt'])
+        for source in ('classroom_camera', 'phone_face_verification', 'session_default'):
+            self.client_update(path, {'source': source, 'method': 'Automatic', 'status': 'late'}, teacher)
+        self.client_update(path, {'status': 'late'}, self.authorization)
+        self.client_update(path, {'manualReason': 'x' * 241}, teacher)
+        self.client_update(path, {'status': 'late'}, teacher, 200)
+        self.session_ref.update({'status': 'closed'})
+        self.client_update(path, {'status': 'absent', 'source': 'instructor_override', 'method': 'Instructor override'}, teacher, 200)
+        result, body = self.submit(image=None)
+        self.assertEqual(result, 409, body)
+        self.assertEqual(body['error'], 'attendance_already_recorded')
+
+    def test_live_manual_rules_reject_wrong_actor_audit_membership_status_and_session(self):
+        teacher = self.client_authorization(self.teacher)
+        other_uid = f'other_{uuid.uuid4().hex}'
+        self.db.collection('users').document(other_uid).set({'role': 'instructor'})
+        other = self.client_authorization(other_uid)
+        self.client_commit([self.manual_write()], self.authorization)
+        self.client_commit([self.manual_write()], other)
+        for changes in ({'recordedBy': other_uid}, {'status': 'absent'}, {'locationStatus': 'in_zone'},
+                        {'manualReason': 'x' * 241}, {'method': 'Facial recognition'}, {'latitude': 33.0}):
+            self.client_commit([self.manual_write(**changes)], teacher)
+        no_timestamp = self.manual_write()
+        no_timestamp.pop('updateTransforms')
+        self.client_commit([no_timestamp], teacher)
+        member = self.db.collection('enrollments').document(f'{len(self.course_id)}_{self.course_id}_{self.uid}')
+        member.update({'status': 'removed'})
+        self.client_commit([self.manual_write()], teacher)
+        member.update({'status': 'active'})
+        for state in ('starting', 'closing', 'closed'):
+            self.session_ref.update({'status': state})
+            self.client_commit([self.manual_write()], teacher)
+        self.assertFalse(self.db.collection('attendance').document(self.attendance_id).get().exists)
 
 
 if __name__ == '__main__':

@@ -83,7 +83,7 @@ const HELP_SECTIONS: HelpSection[] = [
       {
         question: 'How do I correct missing or incorrect attendance?',
         answer:
-          'Contact your instructor and explain what happened. They can review and correct your attendance manually, including when face or location verification fails. Pull down on Home to refresh Recent Activity after a correction.',
+          'Contact your instructor and explain what happened. They can mark you manually during an active session or correct an existing record afterward, including when face or location verification fails. Pull down on Home to refresh Recent Activity after a correction.',
       },
     ],
   },

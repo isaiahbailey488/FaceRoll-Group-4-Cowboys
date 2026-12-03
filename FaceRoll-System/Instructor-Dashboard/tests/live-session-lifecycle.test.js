@@ -12,7 +12,7 @@ function backend() {
   return {
     now: new Date(2026, 9, 29, 23, 59).getTime(),
     courses: [{ id: 'course', courseId: 'course', name: 'Capstone', instructorId: 'teacher' }],
-    users: ['student-a', 'student-b', 'student-c'].map((uid, i) => ({ id: uid, uid, displayName: uid, faceEnrolled: true, optOutFlag: i === 2 })),
+    users: ['student-a', 'student-b', 'student-c'].map((uid, i) => ({ id: uid, uid, displayName: uid, role: 'student', studentId: '100000' + i, faceEnrolled: true, optOutFlag: i === 2 })),
     enrollments: ['student-a', 'student-b', 'student-c'].map(uid => ({ id: roster.membershipId('course', uid), uid, courseId: 'course', status: 'active' })),
     settings: { gracePeriodMinutes: 5, attendanceWindowMinutes: 30, allowLate: true, defaultAttendance: 'absent' },
     sessions: new Map(), attendance: new Map(), bridge: {}, events: [],
@@ -31,6 +31,8 @@ function page(data) {
       getAttribute(key) { return this.attrs[key] ?? null; },
       addEventListener(name, callback) { this.handlers[name] = callback; },
       appendChild(child) { this.children.push(child); if (tag === 'select' && !this.value) this.value = child.value; },
+      showModal() { this.open = true; }, close() { this.open = false; },
+      async submit() { return this.handlers.submit?.({ preventDefault() {} }); },
       async click() { if (!this.disabled) return this.handlers.click?.(); },
       get selectedOptions() { return this.children.filter(child => child.value === this.value); },
       get innerHTML() { return html; },
@@ -44,7 +46,7 @@ function page(data) {
   }
   function byId(id) {
     if (!elements.has(id)) {
-      const tag = id === 'liveSessionCourseSelect' ? 'select' : id === 'liveSessionDate' ? 'input' : 'div';
+      const tag = ['liveSessionCourseSelect', 'manualAttendanceStudent', 'manualAttendanceStatus'].includes(id) ? 'select' : id === 'liveSessionDate' ? 'input' : 'div';
       elements.set(id, element(tag));
     }
     return elements.get(id);
@@ -77,6 +79,17 @@ function page(data) {
       const course = data.courses.find(row => row.id === courseId);
       const next = { ...copy(value), zonePolicyVersion: 1, classroomZone: copy(course.location || null) };
       data.sessions.set(id, next); data.writes.push({ collection: 'sessions', id, changes: copy(next) }); return next;
+    },
+    markManualAttendance: async (sessionId, courseId, uid, status, reason) => {
+      if (data.manualWait) await data.manualWait;
+      const session = data.sessions.get(sessionId);
+      if (!session || session.status !== 'active' || !data.enrollments.some(row => row.uid === uid && row.courseId === courseId && row.status === 'active')) {
+        const error = new Error('This student or session is no longer active.'); error.code = 'manual_attendance'; throw error;
+      }
+      const id = sessionId + '_' + uid; if (data.attendance.has(id)) return false;
+      const row = { id, uid, courseId, sessionId, status, source: 'instructor_manual', method: 'Instructor manual',
+        manualReason: reason, recordedBy: 'teacher', time: new Date(data.now).toISOString() };
+      data.attendance.set(id, row); data.writes.push({ collection: 'attendance', id, changes: copy(row) }); notify('attendance', id); return true;
     },
     createDocumentIfAbsent: async (collection, id, value) => {
       if (data.failDefault === value.uid) { data.failDefault = null; throw new Error('temporary default failure'); }
@@ -282,4 +295,79 @@ test('failure saving a final camera match cannot silently replace it with defaul
   await retry.el('iq6lcg').click(); await flush();
   assert.equal(data.attendance.get('existing_student-a').source, 'classroom_camera');
   assert.equal(data.sessions.get('existing').status, 'closed');
+});
+
+test('manual controls require an active session and roster includes opted-out students but excludes existing records', async () => {
+  const idle = page(backend()); await flush(); assert.equal(idle.el('liveManualAttendanceButton').disabled, true);
+  const data = backend(); active(data);
+  data.attendance.set('existing_student-a', { uid: 'student-a', courseId: 'course', sessionId: 'existing', status: 'present' });
+  data.enrollments.find(row => row.uid === 'student-b').status = 'removed';
+  const ui = page(data); await flush(); assert.equal(ui.el('liveManualAttendanceButton').disabled, false);
+  await ui.el('liveManualAttendanceButton').click(); await flush();
+  assert.equal(ui.el('manualAttendanceDialog').open, true);
+  assert.deepEqual(ui.el('manualAttendanceStudent').children.map(option => option.value), ['', 'student-c']);
+  ui.el('manualAttendanceSearch').value = '1000002'; ui.el('manualAttendanceSearch').handlers.input();
+  assert.equal(ui.el('manualAttendanceStudent').children.length, 2);
+  ui.el('manualAttendanceStudent').value = 'student-c'; ui.el('manualAttendanceStudent').handlers.change();
+  ui.el('manualAttendanceStatus').value = 'late'; ui.el('manualAttendanceReason').value = 'Phone unavailable';
+  await ui.el('manualAttendanceForm').submit(); await flush();
+  assert.equal(data.attendance.get('existing_student-c').source, 'instructor_manual');
+  assert.equal(data.attendance.get('existing_student-c').status, 'late');
+  assert.equal(ui.el('manualAttendanceDialog').open, false);
+  assert.equal(ui.el('i2ojcf').textContent, '2'); assert.equal(ui.el('imevvg').textContent, '1');
+  assert.ok(ui.el('liveSessionTbody').children.some(row => row.children[4].textContent === 'Instructor manual'));
+  assert.ok(ui.el('liveSessionTbody').children.some(row => row.children[4].title === 'Reason: Phone unavailable'));
+});
+
+test('camera events and session defaults preserve a manually marked student', async () => {
+  const data = backend(); active(data); const ui = page(data); await flush();
+  await ui.el('liveManualAttendanceButton').click(); await flush();
+  ui.el('manualAttendanceStudent').value = 'student-a';
+  await ui.el('manualAttendanceForm').submit(); await flush();
+  data.events.push({ cursor: 1, uid: 'student-a', sessionId: 'existing', courseId: 'course', timestamp: new Date(data.now).toISOString() });
+  ui.tick(); await flush(); await ui.el('iq6lcg').click(); await flush();
+  assert.equal(data.attendance.get('existing_student-a').source, 'instructor_manual');
+  assert.equal(data.attendance.get('existing_student-a').status, 'present');
+  assert.equal(data.attendance.size, 3);
+  assert.equal(data.writes.filter(write => write.id === 'existing_student-a').length, 1);
+});
+
+test('manual save never replaces a student who checks in while the dialog is open', async () => {
+  const data = backend(); active(data); const ui = page(data); await flush();
+  await ui.el('liveManualAttendanceButton').click(); await flush();
+  ui.el('manualAttendanceStudent').value = 'student-b';
+  const original = { uid: 'student-b', status: 'present', source: 'phone_location_verification' };
+  data.attendance.set('existing_student-b', original);
+  await ui.el('manualAttendanceForm').submit(); await flush();
+  assert.equal(data.attendance.get('existing_student-b'), original);
+  assert.match(ui.el('liveManualAttendanceFeedback').textContent, /already recorded/);
+});
+
+test('enrollment removal during manual selection is rejected without creating attendance', async () => {
+  const data = backend(); active(data); const ui = page(data); await flush();
+  await ui.el('liveManualAttendanceButton').click(); await flush();
+  ui.el('manualAttendanceStudent').value = 'student-c'; data.enrollments[2].status = 'removed';
+  await ui.el('manualAttendanceForm').submit(); await flush();
+  assert.equal(data.attendance.size, 0); assert.equal(ui.el('manualAttendanceDialog').open, true);
+  assert.match(ui.el('manualAttendanceFeedback').textContent, /no longer active/);
+});
+
+test('double submission is ignored, session stop waits for save, and a closed dialog can finish its requested save', async () => {
+  const data = backend(); active(data); const ui = page(data); await flush();
+  await ui.el('liveManualAttendanceButton').click(); await flush(); ui.el('manualAttendanceStudent').value = 'student-a';
+  let resolve; data.manualWait = new Promise(done => { resolve = done; });
+  const save = ui.el('manualAttendanceForm').submit(); await flush();
+  assert.equal(ui.el('iq6lcg').disabled, true); await ui.el('manualAttendanceForm').submit();
+  await ui.el('manualAttendanceCancel').click(); assert.equal(ui.el('manualAttendanceDialog').open, false);
+  resolve(); await save; await flush();
+  assert.equal(data.writes.filter(write => write.id === 'existing_student-a').length, 1);
+  assert.equal(ui.el('iq6lcg').disabled, false);
+});
+
+test('a session closing in another tab closes manual entry and prevents a late submission', async () => {
+  const data = backend(); active(data); const ui = page(data); await flush();
+  await ui.el('liveManualAttendanceButton').click(); await flush(); ui.el('manualAttendanceStudent').value = 'student-a';
+  await ui.api.writeDocument('sessions', 'existing', { status: 'closing' }); await flush();
+  assert.equal(ui.el('manualAttendanceDialog').open, false); assert.equal(ui.el('liveManualAttendanceButton').disabled, true);
+  await ui.el('manualAttendanceForm').submit(); assert.equal(data.attendance.size, 0);
 });

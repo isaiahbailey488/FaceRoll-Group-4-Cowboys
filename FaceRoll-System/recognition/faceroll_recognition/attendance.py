@@ -13,6 +13,8 @@ from .face_privacy import FacePrivacyError, consent_revision, require_face_permi
 
 MAX_LOCATION_AGE_MS = 30_000
 MAX_LOCATION_FUTURE_MS = 5_000
+# The dashboard keeps its 15 m maximum; mobile sampling uses the same mapping.
+MAX_SETTING_RADIUS_METERS = 50
 SAFE_ID = re.compile(r'[A-Za-z0-9_-]{1,200}')
 SAFE_UID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 RECEIPTS = 'attendanceCheckIns'  # No client rule grants access to this collection.
@@ -45,8 +47,11 @@ MESSAGES = {
 
 
 class AttendanceError(Exception):
-    def __init__(self, status, code):
+    def __init__(self, status, code, *, location_details=None):
         self.status, self.code = status, code
+        # In-memory measurements for explicitly enabled local diagnostics only.
+        # Never include coordinates, identity, images or these fields in responses.
+        self.location_details = location_details
         super().__init__(MESSAGES[code])
 
 
@@ -127,6 +132,8 @@ def location_status(course, position, received_at_ms):
     if (not all(_number(value) for value in (lat, lon, radius)) or not -90 <= lat <= 90 or
             not -180 <= lon <= 180 or not 1 <= radius <= 15 or int(radius) != radius):
         raise AttendanceError(409, 'location_policy_invalid')
+    if radius == 15:
+        radius = MAX_SETTING_RADIUS_METERS
     if position is None:
         raise AttendanceError(403, 'location_required')
     if position['mocked'] is True:
@@ -138,12 +145,14 @@ def location_status(course, position, received_at_ms):
         raise AttendanceError(403, 'location_future')
     accuracy = position['accuracyMeters']
     distance = distance_meters(lat, lon, position['latitude'], position['longitude'])
+    details = dict(distance_m=distance, gps_accuracy_m=accuracy, radius_m=radius,
+        outside_by_m=max(0, distance - radius), required_radius_m=distance + accuracy)
     if accuracy > radius:
-        raise AttendanceError(403, 'location_inaccurate')
+        raise AttendanceError(403, 'location_inaccurate', location_details=details)
     if distance > radius:
-        raise AttendanceError(403, 'location_outside_zone')
+        raise AttendanceError(403, 'location_outside_zone', location_details=details)
     if distance + accuracy > radius:
-        raise AttendanceError(403, 'location_uncertain')
+        raise AttendanceError(403, 'location_uncertain', location_details=details)
     return 'in_zone'
 
 
@@ -233,6 +242,10 @@ def check_in(student, payload, client, transact, verify_request, *, server_id, r
             raise AttendanceError(403, 'membership_required')
         attendance = attendance_ref.get(transaction=tx).to_dict()
         receipt = receipt_ref.get(transaction=tx).to_dict()
+        if attendance is not None and attendance.get('source') == 'instructor_manual':
+            # A manual decision also supersedes an old receipt left behind if
+            # a previous phone record was deleted before the instructor marked it.
+            raise AttendanceError(409, 'attendance_already_recorded')
         if receipt is not None:
             # Private Admin-only receipts prevent a legacy client write from
             # impersonating a check-in accepted by this endpoint.
@@ -241,9 +254,17 @@ def check_in(student, payload, client, transact, verify_request, *, server_id, r
                     attendance.get('sessionId') != session_id or attendance.get('courseId') != course_id):
                 raise AttendanceError(409, 'attendance_record_conflict')
             try:
-                return validate_check_in_success({**{key: value for key, value in receipt.items() if key != 'uid'}, 'duplicate': True})
+                duplicate = validate_check_in_success({**{key: value for key, value in receipt.items() if key != 'uid'}, 'duplicate': True})
             except CheckInContractError:
                 raise AttendanceError(409, 'attendance_record_conflict') from None
+            # The receipt proves the original phone admission, not the current
+            # instructor decision. Never replay stale status or verification
+            # metadata after an attendance correction, or mutate either record.
+            if (attendance.get('source') not in ('phone_face_verification', 'phone_location_verification') or
+                    any(attendance.get(field) != duplicate[key] for field, key in (
+                        ('status', 'status'), ('time', 'recordedAt'), ('locationStatus', 'locationStatus')))):
+                raise AttendanceError(409, 'attendance_already_recorded')
+            return duplicate
         if attendance is not None:
             # Camera, default and instructor records remain authoritative.
             raise AttendanceError(409, 'attendance_already_recorded')
@@ -262,7 +283,12 @@ def check_in(student, payload, client, transact, verify_request, *, server_id, r
         # Opted-in requests reach this transaction only after their photo's
         # embedding matches. Never make a location verdict before that match.
         # Receipt-time freshness and the frozen zone are still checked here.
-        location = location_status(zone_course, payload['location'], received_at_ms)
+        try:
+            location = location_status(zone_course, payload['location'], received_at_ms)
+        except AttendanceError as error:
+            if error.location_details is not None:
+                error.location_details['zone_source'] = 'session_snapshot' if 'zonePolicyVersion' in session else 'saved_course'
+            raise
         recorded_at = datetime.fromtimestamp(instant / 1000, tz=timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         result = validate_check_in_success(dict(schemaVersion=1, success=True, attendanceId=attendance_id,
             sessionId=session_id, courseId=course_id, status=status, locationStatus=location, recordedAt=recorded_at, duplicate=False))

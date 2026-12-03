@@ -1,11 +1,11 @@
 # FaceRoll Testing
 
-This directory contains the manual system-testing plan and recorded results for FaceRoll.
+This directory contains FaceRoll's manual system-testing procedures, executed automated results, and attributed manual outcomes from the ATP and UAT.
 
 ## Files
 
 - [Test Cases](Test-Cases.md) defines the repeatable checks for the mobile app, instructor dashboard, Firebase integration, and recognition services.
-- [Test Results](Test-Results.md) records the environment, tester, date, result, and evidence for each execution.
+- [Test Results](Test-Results.md) records the current automated execution, environment, historical ATP/UAT outcomes, and checks still requiring physical devices.
 
 ## Test Procedure
 
@@ -23,4 +23,5 @@ This directory contains the manual system-testing plan and recorded results for 
 - **Fail:** The test completed but at least one expected result was not met.
 - **Blocked:** The test could not be completed because a dependency or environment was unavailable.
 - **Not Run:** The test has not yet been executed in the documented environment.
+- **Reported manual result:** An outcome quoted from the dated ATP or UAT; it is not a fresh execution or independent confirmation in the current run.
 

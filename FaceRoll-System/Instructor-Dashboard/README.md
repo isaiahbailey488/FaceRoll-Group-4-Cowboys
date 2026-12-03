@@ -43,8 +43,11 @@ writing to Firebase. It is disabled when no valid saved zone exists. Pending
 search/location results cannot overwrite a restored zone or a different course.
 
 The radius stays within 1–15 meters. Student self check-in needs an enabled,
-saved zone, and the backend requires the unrounded distance from the pin plus
-the phone's reported accuracy to fit inside the saved radius. Address text is
+saved zone. The displayed and stored 15-meter setting uses a 50-meter operational
+radius for phone sampling and backend verification; settings from 1 to 14 meters
+use their saved radius. The backend requires the unrounded distance from the pin
+plus the phone's reported accuracy to fit inside that operational radius. The
+dashboard label and map circle continue to show the saved value. Address text is
 a label; it does not replace the saved coordinate check.
 
 Zone saves detect conflicting edits from other tabs and retain the actual

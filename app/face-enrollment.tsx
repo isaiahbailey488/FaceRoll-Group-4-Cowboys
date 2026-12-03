@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Dimensions,
+  Linking,
   SafeAreaView,
   StyleSheet,
   Text,
@@ -11,7 +13,7 @@ import {
 } from 'react-native';
 import { CameraType, CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import Colors from '../constants/Colors';
 import { useFacePrivacy } from '../hooks/useFacePrivacy';
@@ -67,7 +69,11 @@ export default function FaceEnrollmentScreen() {
   const cameraRef = useRef<CameraView>(null);
   const redirectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captureRevision = useRef<number | null>(null);
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getCameraPermission] = useCameraPermissions();
+  const focused = useRef(false);
+  const permissionAttempt = useRef<string | null>(null);
+  const permissionRequestInFlight = useRef(false);
+  const permissionScope = JSON.stringify([privacy.profile?.uid, privacy.profile?.faceConsentRevision, privacy.state]);
   const [enrollState, setEnrollState] = useState<EnrollmentState>('idle');
   const [capturedImages, setCapturedImages] = useState<Array<string | null>>(
     emptyCaptures
@@ -77,11 +83,42 @@ export default function FaceEnrollmentScreen() {
   const [showTips, setShowTips] = useState(true);
   const camera = useCaptureCamera(privacy.state === 'ready' && permission?.granted === true);
 
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    return () => { focused.current = false; permissionAttempt.current = null; };
+  }, []));
+
+  const requestEnrollmentPermission = useCallback(async () => {
+    if (!focused.current || AppState.currentState !== 'active' || privacy.state !== 'ready' ||
+        !privacy.profile?.uid || getCurrentUser()?.uid !== privacy.profile.uid || permissionRequestInFlight.current) return;
+    permissionAttempt.current = permissionScope;
+    permissionRequestInFlight.current = true;
+    try { await requestPermission(); }
+    catch {
+      if (focused.current && AppState.currentState === 'active' && getCurrentUser()?.uid === privacy.profile.uid) {
+        Alert.alert('Camera Access', 'Camera permission could not be requested. Try again or enable camera access in phone settings.');
+      }
+    } finally { permissionRequestInFlight.current = false; }
+  }, [permissionScope, privacy.state, privacy.profile?.uid, requestPermission]);
+
   useEffect(() => {
-    if (camera.screenActive && privacy.state === 'ready' && permission && !permission.granted) {
-      requestPermission();
+    if (camera.screenActive && privacy.state === 'ready' && permission && !permission.granted &&
+        permission.canAskAgain !== false && permissionAttempt.current !== permissionScope) {
+      void requestEnrollmentPermission();
     }
-  }, [permission, requestPermission, privacy.state, camera.screenActive]);
+  }, [permission, requestEnrollmentPermission, permissionScope, privacy.state, camera.screenActive]);
+
+  useEffect(() => {
+    const uid = privacy.profile?.uid;
+    if (privacy.state !== 'ready' || !uid) return;
+    const listener = AppState.addEventListener('change', next => {
+      if (next === 'active' && focused.current && getCurrentUser()?.uid === uid) {
+        // Refresh status after Settings without requesting permission or opening the camera.
+        void getCameraPermission().catch(() => {});
+      }
+    });
+    return () => listener.remove();
+  }, [getCameraPermission, privacy.state, privacy.profile?.uid]);
 
   useEffect(() => {
     if (!camera.screenActive) {
@@ -331,8 +368,13 @@ export default function FaceEnrollmentScreen() {
         <Text style={styles.permissionText}>
           FaceRoll needs camera access to enroll your face for attendance recognition.
         </Text>
-        <TouchableOpacity style={styles.permissionButton} onPress={requestPermission}>
-          <Text style={styles.permissionButtonText}>Grant Camera Access</Text>
+        <TouchableOpacity style={styles.permissionButton} onPress={() => {
+          if (permission.canAskAgain === false) {
+            camera.cancel();
+            void Linking.openSettings().catch(() => Alert.alert('Open phone settings', 'Allow camera access for FaceRoll or Expo Go in Settings, then return.'));
+          } else void requestEnrollmentPermission();
+        }}>
+          <Text style={styles.permissionButtonText}>{permission.canAskAgain === false ? 'Open Settings' : 'Grant Camera Access'}</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => router.replace('/(tabs)/home')} style={styles.skipButton}>
           <Text style={styles.skipText}>Skip for Now</Text>

@@ -16,14 +16,20 @@ Completion covers enrolled data on **registered recognition computers**. Old ins
 
 Opting back in is blocked until deletion is confirmed. It increments the revision again and leaves enrollment disabled until fresh enrollment succeeds. Old receipts or restored files from an earlier revision cannot authorize recognition. The instructor's Students roster displays **Facial recognition off**. Live camera rosters also follow preference changes.
 
-## Running the update
+## Attendance while opted out
+
+Students who opt out can check in from the mobile app using classroom location only. They do not need face enrollment, camera access, or a check-in photograph. A pending embedding-deletion request blocks facial processing but does not prevent location-only check-in.
+
+Both mobile modes require an active course membership, an open attendance session, and an enabled classroom zone. The app sends a fresh foreground location sample to `POST /attendance/check-in` over HTTPS with the student's Firebase ID token. The backend validates membership, consent, session policy, and location before writing attendance through the Firebase Admin SDK. Opted-out requests send `image: null`; the backend does not read embeddings or run face verification for those requests. Raw phone coordinates are not stored in Firestore.
+
+Instructors can also manually mark an unrecorded enrolled student Present or Late during an active session, or correct an existing attendance record through the student profile. Manual attendance does not require facial recognition or a phone location sample and records the responsible instructor.
+
+## Setup and verification
 
 1. Load the updated Firestore rules into the development emulator. For a hosted release, deploy the rules from the dashboard's existing Firebase configuration along with the dashboard assets. Both maintained rules files contain the opt-out safeguards.
 2. Restart the mobile recognition API and Windows bridge, using the same Firebase project and enrollment directory. Start each existing recognition computer once to reconcile its legacy enrollment files.
-3. Start a new classroom session. The bridge uses `faceroll-recognition:0.4.0`, forcing an updated worker image to be built instead of reusing the earlier cached version.
-4. Reload the mobile app and dashboard. Verify opt-out, pending deletion while another registered computer is offline, cleanup after reconnecting, and fresh enrollment after opting back in.
-
-No production deployment is performed automatically by these source changes. Mobile geofence check-in and manual attendance improvements remain separate work. The mobile app explicitly states that location check-in is not yet available.
+3. Start a new classroom session. The bridge uses the `faceroll-recognition:0.4.0` worker image and the current course roster and permission file.
+4. Reload the mobile app and dashboard. Verify opt-out, location-only check-in without camera access, pending deletion while another registered computer is offline, cleanup after reconnecting, and fresh enrollment after opting back in.
 
 ## Automated checks
 

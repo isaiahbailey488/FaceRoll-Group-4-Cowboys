@@ -620,6 +620,38 @@ body#imsyg1.instructor-workspace #i-session-summary {
   }
 }
 
+/* Manual attendance shares the live session palette and controls. */
+body#imsyg1.instructor-workspace .session-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+body.instructor-workspace .live-manual-button,
+body.instructor-workspace .manual-attendance-actions button {
+  min-height: 2.75rem; padding: 0.7rem 1rem; border-radius: 10px; font: inherit; font-weight: 600;
+}
+body.instructor-workspace .manual-attendance-dialog {
+  width: min(32rem, calc(100% - 2rem)); max-height: calc(100vh - 2rem); overflow-y: auto;
+  margin: auto; padding: 1.5rem; border: 1px solid var(--fr-border); border-radius: 16px;
+  background: var(--fr-surface); color: var(--fr-text); box-shadow: var(--design-panel-shadow);
+}
+body.instructor-workspace .manual-attendance-dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
+body.instructor-workspace .manual-attendance-dialog h2 { color: var(--fr-primary); font-size: 1.5rem; margin: 0 0 0.5rem; }
+body.instructor-workspace .manual-attendance-dialog p { color: var(--fr-muted); line-height: 1.5; margin: 0.5rem 0; }
+body.instructor-workspace .manual-attendance-dialog .manual-attendance-context { color: var(--fr-text); font-weight: 600; }
+body.instructor-workspace .manual-attendance-dialog label { display: block; margin: 1rem 0 0.375rem; font-weight: 600; }
+body.instructor-workspace .manual-attendance-dialog input,
+body.instructor-workspace .manual-attendance-dialog select,
+body.instructor-workspace .manual-attendance-dialog textarea {
+  display: block; width: 100%; min-height: 2.75rem; padding: 0.7rem 0.85rem; border-radius: 10px;
+  border: 1px solid var(--fr-border); background: var(--fr-surface); color: var(--fr-text); font: inherit;
+}
+body.instructor-workspace .manual-attendance-dialog textarea { resize: vertical; }
+body.instructor-workspace .manual-attendance-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0.75rem; margin-top: 1rem; }
+body.instructor-workspace .manual-attendance-actions .secondary-button {
+  background: var(--fr-surface); color: var(--fr-text); border: 1px solid var(--fr-border);
+}
+body.instructor-workspace .live-manual-feedback { margin: 0; padding: 0 1.5rem 0.75rem; color: var(--fr-primary); }
+body.instructor-workspace .live-manual-feedback:empty { display: none; }
+body.instructor-workspace #manualAttendanceFeedback.is-error,
+body.instructor-workspace .live-manual-feedback.is-error { color: var(--design-absent-text); }
+
 /* The dashboard has four metrics; live sessions have three. */
 body.instructor-workspace #i-session-summary {
   grid-template-columns: repeat(3, minmax(0, 1fr));

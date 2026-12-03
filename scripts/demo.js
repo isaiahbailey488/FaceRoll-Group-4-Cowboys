@@ -142,6 +142,7 @@ function loadDemoConfiguration(environment = process.env) {
     requestLogging: ['1', 'true', 'yes', 'on'].includes(
       String(values.FACEROLL_REQUEST_LOGGING || '').trim().toLowerCase()
     ),
+    locationDiagnostics: values.FACEROLL_LOCATION_DIAGNOSTICS === '1',
   };
 }
 
@@ -453,10 +454,11 @@ function createDemoEnvironment(config) {
     FACEROLL_HTTPS_HOST: config.lanAddress,
     FACEROLL_EXPO_TLS: config.networkMode === 'tailscale' ? '' : '1',
     EXPO_PACKAGER_PROXY_URL: config.networkMode === 'tailscale' ? '' : `https://${config.lanAddress}:8081`,
-    EXPO_NO_QR_CODE: config.networkMode === 'tailscale' ? '' : '1',
+    EXPO_NO_QR_CODE: config.networkMode === 'tailscale' ? '0' : '1',
     // Native Node/Expo requests must validate the local CA too. No trust bypass.
     ...(config.networkMode !== 'tailscale' && config.tlsCa ? { NODE_EXTRA_CA_CERTS: config.tlsCa } : {}),
     FACEROLL_REQUEST_LOGGING: config.requestLogging ? '1' : '0',
+    FACEROLL_LOCATION_DIAGNOSTICS: config.locationDiagnostics ? '1' : '0',
     FIREBASE_CLI_DISABLE_UPDATE_CHECK: '1',
     NO_UPDATE_NOTIFIER: '1',
     FACEROLL_ENROLLMENT_DIR: config.enrollmentDirectory,

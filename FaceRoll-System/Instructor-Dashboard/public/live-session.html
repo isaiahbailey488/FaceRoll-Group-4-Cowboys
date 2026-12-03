@@ -54,7 +54,7 @@
       .sidebar-brand-text { display: flex; }
     }
   </style>
-  <link rel="stylesheet" href="./css/dashboard-theme.css?v=20261029-live-layout-2">
+  <link rel="stylesheet" href="./css/dashboard-theme.css?v=20261109-live-manual">
   </head>
   <body id="imsyg1" class="gjs-t-body body-root instructor-workspace" data-auth-required="true">
     <div class="app-wrapper">
@@ -112,9 +112,11 @@
                 <span id="liveSessionStatus">Not Started</span>
               </div>
               <div class="session-controls">
+                <button type="button" id="liveManualAttendanceButton" class="primary-button live-manual-button" disabled>Mark Attendance</button>
                 <button type="button" id="iq6lcg" class="gjs-t-button">Start Session</button>
               </div>
             </div>
+            <p id="liveManualAttendanceFeedback" class="live-manual-feedback" role="status" aria-live="polite"></p>
             <!-- Live session summary cards -->
             <div id="i-session-summary" class="overview-section">
               <div class="gjs-t-border summary-card"><div class="summary-text"><span class="summary-label">Students Checked In</span><span id="i2ojcf" class="summary-value">0</span></div></div>
@@ -142,17 +144,37 @@
         </main>
       </div>
     </div>
+    <dialog id="manualAttendanceDialog" class="manual-attendance-dialog" aria-labelledby="manualAttendanceTitle" aria-describedby="manualAttendanceDescription">
+      <form id="manualAttendanceForm">
+        <h2 id="manualAttendanceTitle">Mark Attendance</h2>
+        <p id="manualAttendanceDescription">Record an enrolled student who has not checked in. For existing records, use the student profile to make a correction.</p>
+        <p id="manualAttendanceCourse" class="manual-attendance-context"></p>
+        <label for="manualAttendanceSearch">Find student</label>
+        <input id="manualAttendanceSearch" type="search" placeholder="Search name or student ID" autocomplete="off" />
+        <label for="manualAttendanceStudent">Enrolled student</label>
+        <select id="manualAttendanceStudent" required><option value="">Loading students…</option></select>
+        <label for="manualAttendanceStatus">Attendance status</label>
+        <select id="manualAttendanceStatus" required><option value="present">Present</option><option value="late">Late</option></select>
+        <label for="manualAttendanceReason">Reason (optional)</label>
+        <textarea id="manualAttendanceReason" rows="2" maxlength="240" placeholder="For example, phone unavailable"></textarea>
+        <p id="manualAttendanceFeedback" role="status" aria-live="polite"></p>
+        <div class="manual-attendance-actions">
+          <button id="manualAttendanceCancel" type="button" class="secondary-button">Cancel</button>
+          <button id="manualAttendanceSave" type="submit" class="primary-button" disabled>Save Attendance</button>
+        </div>
+      </form>
+    </dialog>
     <!-- Firebase and live session scripts -->
     <script defer src="/__/firebase/11.6.0/firebase-app-compat.js"></script>
     <script defer src="/__/firebase/11.6.0/firebase-firestore-compat.js"></script>
     <script defer src="/__/firebase/11.6.0/firebase-auth-compat.js"></script>
     <script defer src="/__/firebase/init.js?useEmulator=true"></script>
     <script defer src="./js/sample-data.js"></script>
-    <script defer src="./js/firebase-client.js?v=20261106-zone-sessions"></script>
+    <script defer src="./js/firebase-client.js?v=20261109-live-manual"></script>
     <script defer src="./js/auth-guard.js?v=20261005-auth-1"></script>
     <script defer src="./js/sidebar-user.js?v=20261029-theme-1"></script>
     <script defer src="./js/course-roster-sync.js?v=20260930-2"></script>
     <script defer src="./js/session-policy.js?v=20261029-policy-1"></script>
-    <script defer src="./js/student-screens.js?v=20261106-live-method"></script>
+    <script defer src="./js/student-screens.js?v=20261109-live-manual"></script>
   </body>
 </html>

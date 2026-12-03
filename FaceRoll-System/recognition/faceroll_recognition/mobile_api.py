@@ -314,7 +314,14 @@ def create_mobile_app(
         "yes",
         "on",
     }
-    if request_logging:
+    location_diagnostics = (
+        os.getenv('FACEROLL_LOCATION_DIAGNOSTICS') == '1'
+        and os.getenv('FACEROLL_DEMO_MODE') == '1'
+        and os.getenv('FACEROLL_FIREBASE_MODE') == 'emulator'
+        and bool(os.getenv('FIRESTORE_EMULATOR_HOST'))
+        and bool(os.getenv('FIREBASE_AUTH_EMULATOR_HOST'))
+    )
+    if request_logging or location_diagnostics:
         app.logger.setLevel(logging.INFO)
 
     def log_request_stage(stage: str, **fields: Any) -> None:
@@ -629,6 +636,14 @@ def create_mobile_app(
             return _error_response(400, 'invalid_check_in_request', 'Invalid check-in payload.')
         except AttendanceError as error:
             if error.code in ('location_outside_zone', 'location_uncertain', 'location_inaccurate'):
+                if location_diagnostics and error.location_details is not None:
+                    measurements = error.location_details
+                    app.logger.info(
+                        'faceroll_location_diagnostic reason=%s distance_m=%.1f gps_accuracy_m=%.1f '
+                        'radius_m=%.1f outside_by_m=%.1f required_radius_m=%.1f zone_source=%s face_check=%s',
+                        error.code, measurements['distance_m'], measurements['gps_accuracy_m'],
+                        measurements['radius_m'], measurements['outside_by_m'], measurements['required_radius_m'],
+                        measurements['zone_source'], 'not_used_opt_out' if student.opted_out else 'passed')
                 return _error_response(403, 'location_unverified', 'Location could not be verified. Refresh and try again, or ask your instructor for help.')
             return _error_response(error.status, error.code, str(error))
         except AuthenticationError:
