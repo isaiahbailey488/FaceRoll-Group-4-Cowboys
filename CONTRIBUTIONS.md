@@ -21,11 +21,15 @@
 
 ## Cade Powell
 
-- Mobile application developer
+- Developed Student Mobile App
+- Co-Developed Facial Recognition Capture
 - Mobile UI/UX designer
-- Frontend mobile developer
-- Full-stack mobile developer
-- Facial-recognition development
+- Assisted in implementing geofencing
+- Updated documentation and maintained Trello board
+- Ensured privacy by not storing any raw images from mobile side
+- Implemented opt-out option for mobile facial recognition
+- Connected mobile data to Firestore DB
+- Quality Assurance Tested/fixed unexpected bugs
 
 ## Gabriel Oniyitan
 
