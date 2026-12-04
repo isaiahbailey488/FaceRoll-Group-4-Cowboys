@@ -47,7 +47,17 @@
 
 - Instructor dashboard developer
 - Artificial intelligence and backend developer
-- Facial-recognition development
+- Facial recognition system development
+- Researched and evaluated facial recognition technologies
+- Developed facial recognition functionality using DeepFace and OpenCV
+- Assisted with integrating facial recognition into the attendance system
+- Tested facial recognition accuracy and functionality
+- Assisted with backend troubleshooting and debugging
+- Conducted quality assurance testing and identified application issues
+- Contributed to system integration and functionality testing
+- Developed troubleshooting procedures for the maintenance manual
+- Assisted with technical documentation and project deliverables
+- Contributed to final system testing and project preparation
 
 ## Moses Ojo
 
