@@ -55,3 +55,12 @@
 - Mobile UI/UX designer
 - Frontend mobile developer
 - Full-stack mobile developer
+- Built the in-app Help & FAQ screen with expandable answers on checking in, joining a course, face enrollment, and privacy, linked from Profile > Account Settings
+- Designed and implemented the "Before you scan" tips card on the face enrollment and check-in screens (remove hats and sunglasses, face the light, keep only one person in frame)
+- Replaced generic face-recognition errors with clear, specific hints for students (no face detected, multiple faces detected, face not matched, unclear photo, connection problems)
+- Added distinct error codes to the recognition API for "no face detected" and "multiple faces detected," and updated the automated tests to cover them
+- Added a repeated-failure recovery flow, so after several failed check-in attempts, students are offered options to re-enroll their face or have their instructor mark them present
+- Created and revised the Data Flow Diagram, including the geofencing and attendance verification flow
+- Wrote the User Manual's Getting Started, Features and Functions, Troubleshooting, Contact, and FAQ sections
+- Completed the Maintenance Plan, including configuration, backup and restoration, security, monitoring, troubleshooting, and update/rollback procedures
+- Tested the mobile app on iPhone after major updates and documented the configuration needed to run it
